@@ -29,6 +29,7 @@ dotenv.workspace = true
 eyre.workspace = true
 flate2.workspace = true
 jemallocator.workspace = true
+libc = "0.2"
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 pyroscope = "0.5.8"
