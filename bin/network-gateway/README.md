@@ -58,18 +58,18 @@ The gateway binds two ports: gRPC on `GATEWAY_GRPC_ADDR` (default `0.0.0.0:50061
 and HTTP on `GATEWAY_HTTP_ADDR` (default `0.0.0.0:8081`). SDK clients hit both —
 make sure both are reachable from the caller.
 
-See [.env.example](./.env.example) for a copy-pasteable template covering both
-gateway and SDK-caller variables. The gateway binary (via `dotenv::dotenv()`)
-and the `docker_e2e` integration test both walk upward from cwd looking for a
-`.env`, so dropping it at the **repo root** works for both:
+[.env.example](./.env.example) is a template with the gateway variables and the
+SDK caller variables. At startup, the gateway binary calls `dotenvy::dotenv()`.
+This call looks for a `.env` file in the current directory and then in each
+parent directory. Thus you can put the `.env` file at the **repo root**:
 
 ```bash
 cp bin/network-gateway/.env.example .env
-# edit as needed, then `cargo run ...` or `cargo test --test docker_e2e ...`
+# edit the values, then `cargo run ...`
 ```
 
-If you'd rather keep it next to `.env.example`, a symlink works too —
-`dotenv`'s upward walk will resolve it the same way.
+You can also keep the `.env` file next to `.env.example` and put a symlink at
+the repo root. The gateway finds the symlink in the same way.
 
 ## Testing against the local docker-compose stack
 
