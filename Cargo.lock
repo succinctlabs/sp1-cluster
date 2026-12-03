@@ -8555,6 +8555,7 @@ dependencies = [
  "eyre",
  "flate2",
  "jemallocator",
+ "libc",
  "opentelemetry",
  "opentelemetry_sdk",
  "pyroscope",

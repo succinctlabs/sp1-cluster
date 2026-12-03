@@ -1,5 +1,6 @@
 pub mod config;
 mod heartbeat;
+mod signals;
 
 use config::NodeConfig;
 use heartbeat::{send_beat, HeartbeatHandle};
@@ -30,6 +31,9 @@ pub async fn run(
     token: CancellationToken,
     metrics: Option<Arc<WorkerMetrics>>,
 ) -> eyre::Result<()> {
+    // Processes that embed the node skip its main, so the setup happens here.
+    signals::run_signal_handlers_on_alt_stack()?;
+
     if let Some(metrics) = metrics.clone() {
         tokio::spawn(gather_memory_metrics(metrics, token.clone()));
     }
