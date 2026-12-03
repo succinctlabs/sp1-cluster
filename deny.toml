@@ -22,6 +22,7 @@ ignore = [
   { id = "RUSTSEC-2026-0440", reason = "Transitive through testcontainers in sp1-test-cluster, a test-only binary. Unmaintained, with no known vulnerability." },
   { id = "RUSTSEC-2026-0441", reason = "Transitive through aws-smithy-http 0.62 in aws-sdk-s3. Unmaintained, with no known vulnerability." },
   { id = "RUSTSEC-2026-0543", reason = "Direct dependency of sp1-cluster crates, and transitive through sp1 and procfs. Moving to jiff or time removes it, after those crates do the same." },
+  { id = "RUSTSEC-2026-0620", reason = "Transitive through sp1-curves, which does no scalar multiplication. Bumping sp1 to c5a5847 or later removes it." },
 ]
 
 [licenses]
