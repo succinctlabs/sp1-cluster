@@ -171,6 +171,10 @@ pub fn estimate_duration(task_type: TaskType) -> u128 {
     }
 }
 
+pub(crate) fn is_final(status: TaskStatus) -> bool {
+    matches!(status, TaskStatus::Succeeded | TaskStatus::FailedFatal)
+}
+
 /// Fails the entire proof if the task fails more than the allowed retries.
 fn enable_proof_fail(task_type: TaskType) -> bool {
     matches!(
@@ -2097,7 +2101,7 @@ impl<P: AssignmentPolicy> Coordinator<P> {
                 }
                 // If the task is already finalized, let the subscriber know immediately.
                 let task = task.unwrap();
-                if task.status == TaskStatus::FailedFatal || task.status == TaskStatus::Succeeded {
+                if is_final(task.status) {
                     let _ = tx.send(ServerSubMessage {
                         msg_id: "msg".create_type_id::<V7>().to_string(),
                         message: Some(server_sub_message::Message::TaskResult(proto::TaskResult {
@@ -2364,9 +2368,10 @@ impl<P: AssignmentPolicy> Coordinator<P> {
     /// A retrying task can still send, because its next run uses the same task id.
     fn task_can_still_send(state: &CoordinatorState<P>, task_id: &str) -> bool {
         state.proofs.values().any(|proof| {
-            proof.tasks.get(task_id).is_some_and(|task| {
-                !matches!(task.status, TaskStatus::Succeeded | TaskStatus::FailedFatal)
-            })
+            proof
+                .tasks
+                .get(task_id)
+                .is_some_and(|task| !is_final(task.status))
         })
     }
 
@@ -3912,9 +3917,7 @@ mod tests {
         let mut proof = Proof::new("p1".into(), None, 0);
         proof.active_tasks = tasks
             .iter()
-            .filter(|(_, status, _)| {
-                *status != TaskStatus::Succeeded && *status != TaskStatus::FailedFatal
-            })
+            .filter(|(_, status, _)| !is_final(*status))
             .count() as u32;
         for (id, status, worker_id) in tasks {
             proof.tasks.insert(
