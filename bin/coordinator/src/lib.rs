@@ -1567,7 +1567,11 @@ impl<P: AssignmentPolicy> Coordinator<P> {
         // Set task status.
         task.status = status;
 
-        self.close_task_channel(&task_id);
+        // A retry sends on the same task id. A subscriber stops reading after it
+        // gets EndOfStream.
+        if status == TaskStatus::FailedFatal {
+            self.close_task_channel(&task_id);
+        }
 
         // Clone currently borrowed data so we can reborrow from state.
         let task = task.clone();
@@ -2357,9 +2361,7 @@ impl<P: AssignmentPolicy> Coordinator<P> {
         }
     }
 
-    /// True if more messages can arrive on this task's channel. The task must
-    /// exist in a proof and must not be final. A retrying task is not final:
-    /// its next run can recreate an entry under the same task id.
+    /// A retrying task can still send, because its next run uses the same task id.
     fn task_can_still_send(state: &CoordinatorState<P>, task_id: &str) -> bool {
         state.proofs.values().any(|proof| {
             proof.tasks.get(task_id).is_some_and(|task| {
@@ -2527,6 +2529,16 @@ mod tests {
         Coordinator::new()
     }
 
+    async fn coordinator_with_task_held_by_w1() -> Arc<Coordinator<DefaultPolicy>> {
+        let c = Arc::new(coordinator());
+        {
+            let mut state = c.state.write().await;
+            insert_proof_with_running_gpu_task(&mut state, "p1", "t1", Some("w1"));
+            insert_worker_holding(&mut state, "w1", "p1", "t1");
+        }
+        c
+    }
+
     // Channel entries are created only for live tasks. Most channel tests
     // must register a live task first.
     pub(crate) async fn register_running_task(c: &Coordinator<DefaultPolicy>, task_id: &str) {
@@ -2684,25 +2696,75 @@ mod tests {
         assert!(c.task_channels.get("t1").is_none());
     }
 
-    // A retryable failure also closes the channel. The task's next run sends
-    // on the same task id. After the GC, the entry must come back open.
+    // A retry sends on the same task id, so a subscriber from before the failure
+    // must keep reading.
     #[tokio::test]
-    async fn resubscribe_after_gc_for_a_retrying_task_reopens_the_channel() {
+    async fn retryable_failure_keeps_the_task_stream_open() {
+        let c = coordinator_with_task_held_by_w1().await;
+        let mut rx = c.subscribe_task_channel("t1", 0).await;
+
+        c.fail_task("w1".into(), "p1".into(), "t1".into(), true)
+            .await
+            .unwrap();
+        assert!(
+            matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "a retryable failure must not end the stream"
+        );
+
+        c.send_task_message("t1", vec![7]).await;
+        assert_eq!(extract_payload(rx.try_recv().unwrap()), Some(vec![7]));
+    }
+
+    // A task can fail with a retryable error before anyone subscribes. Its retry
+    // sends on the same task id, so the first subscriber must get an open stream.
+    #[tokio::test]
+    async fn subscribe_to_a_retrying_task_opens_the_stream() {
         let c = coordinator();
         register_running_task(&c, "t1").await;
-
-        c.send_task_message("t1", vec![1]).await;
         set_task_status(&c, "t1", TaskStatus::FailedRetryable).await;
-        c.close_task_channel("t1");
-
-        backdate_channel_close(&c, "t1");
-        c.cleanup_stale_task_channels();
 
         let mut rx = c.subscribe_task_channel("t1", 0).await;
-        assert!(rx.try_recv().is_err());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
 
-        c.send_task_message("t1", vec![2]).await;
-        assert_eq!(extract_payload(rx.try_recv().unwrap()), Some(vec![2]));
+        c.send_task_message("t1", vec![7]).await;
+        assert_eq!(extract_payload(rx.try_recv().unwrap()), Some(vec![7]));
+    }
+
+    #[tokio::test]
+    async fn retryable_failure_out_of_retries_ends_the_task_stream() {
+        let c = coordinator_with_task_held_by_w1().await;
+        c.state
+            .write()
+            .await
+            .proofs
+            .get_mut("p1")
+            .unwrap()
+            .tasks
+            .get_mut("t1")
+            .unwrap()
+            .retries = MAX_TASK_RETRIES;
+        let mut rx = c.subscribe_task_channel("t1", 0).await;
+
+        c.fail_task("w1".into(), "p1".into(), "t1".into(), true)
+            .await
+            .unwrap();
+
+        assert!(is_end_of_stream(&rx.try_recv().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn fatal_failure_ends_the_task_stream() {
+        let c = coordinator_with_task_held_by_w1().await;
+        let mut rx = c.subscribe_task_channel("t1", 0).await;
+
+        c.fail_task("w1".into(), "p1".into(), "t1".into(), false)
+            .await
+            .unwrap();
+
+        assert!(is_end_of_stream(&rx.try_recv().unwrap()));
     }
 
     #[tokio::test]
