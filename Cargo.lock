@@ -9622,7 +9622,7 @@ dependencies = [
 [[package]]
 name = "spn-artifact-types"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=main#03188f95b743f9f3038820a4641ef320f04283ca"
+source = "git+https://github.com/succinctlabs/network?branch=farhad%2Fsuspension-policy-proto#83928b3a7ec0e0675964c54709f73f27c54ef690"
 dependencies = [
  "prost 0.14.3",
  "serde",
@@ -9634,7 +9634,7 @@ dependencies = [
 [[package]]
 name = "spn-artifacts"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=main#03188f95b743f9f3038820a4641ef320f04283ca"
+source = "git+https://github.com/succinctlabs/network?branch=farhad%2Fsuspension-policy-proto#83928b3a7ec0e0675964c54709f73f27c54ef690"
 dependencies = [
  "anyhow",
  "aws-config",
@@ -9656,12 +9656,12 @@ dependencies = [
 [[package]]
 name = "spn-bidding"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=main#03188f95b743f9f3038820a4641ef320f04283ca"
+source = "git+https://github.com/succinctlabs/network?branch=farhad%2Fsuspension-policy-proto#83928b3a7ec0e0675964c54709f73f27c54ef690"
 
 [[package]]
 name = "spn-metrics"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=main#03188f95b743f9f3038820a4641ef320f04283ca"
+source = "git+https://github.com/succinctlabs/network?branch=farhad%2Fsuspension-policy-proto#83928b3a7ec0e0675964c54709f73f27c54ef690"
 dependencies = [
  "axum 0.7.9",
  "eyre",
@@ -9680,7 +9680,7 @@ dependencies = [
 [[package]]
 name = "spn-network-types"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=main#03188f95b743f9f3038820a4641ef320f04283ca"
+source = "git+https://github.com/succinctlabs/network?branch=farhad%2Fsuspension-policy-proto#83928b3a7ec0e0675964c54709f73f27c54ef690"
 dependencies = [
  "alloy",
  "alloy-primitives",
@@ -9697,7 +9697,7 @@ dependencies = [
 [[package]]
 name = "spn-pricing"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=main#03188f95b743f9f3038820a4641ef320f04283ca"
+source = "git+https://github.com/succinctlabs/network?branch=farhad%2Fsuspension-policy-proto#83928b3a7ec0e0675964c54709f73f27c54ef690"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -9708,7 +9708,7 @@ dependencies = [
 [[package]]
 name = "spn-utils"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=main#03188f95b743f9f3038820a4641ef320f04283ca"
+source = "git+https://github.com/succinctlabs/network?branch=farhad%2Fsuspension-policy-proto#83928b3a7ec0e0675964c54709f73f27c54ef690"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
