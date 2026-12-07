@@ -10,7 +10,13 @@ categories.workspace = true
 [features]
 default = ["native-gnark"]
 native-gnark = ["sp1-sdk/native-gnark"]
-gpu = ["dep:sp1-gpu-prover", "dep:sp1-gpu-cudart"]
+# Wrap tasks run on GPU workers; without `cuda` gnark falls back to the CPU prover.
+gpu = [
+  "dep:sp1-gpu-prover",
+  "dep:sp1-gpu-cudart",
+  "dep:sp1-recursion-gnark-ffi",
+  "sp1-recursion-gnark-ffi/cuda",
+]
 # Test-only fault injection (TEST_FAIL_TASK); enabled only by the e2e harness.
 test-hooks = []
 
@@ -28,6 +34,7 @@ sp1-sdk = { workspace = true }
 
 sp1-gpu-cudart = { workspace = true, optional = true }
 sp1-gpu-prover = { workspace = true, optional = true }
+sp1-recursion-gnark-ffi = { workspace = true, optional = true }
 
 anyhow.workspace = true
 async-channel.workspace = true

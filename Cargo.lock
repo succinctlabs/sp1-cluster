@@ -8616,6 +8616,7 @@ dependencies = [
  "sp1-primitives 6.10.0 (git+https://github.com/succinctlabs/sp1?branch=main)",
  "sp1-prover",
  "sp1-prover-types",
+ "sp1-recursion-gnark-ffi",
  "sp1-sdk",
  "spn-metrics",
  "sys-info",
