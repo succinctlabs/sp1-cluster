@@ -63,6 +63,15 @@ pub trait NetworkRequest: Send + Sync + 'static {
     fn stdin_private(&self) -> bool;
 }
 
+/// The network's answer to a submitted proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Submission {
+    /// The network recorded the proof.
+    Accepted,
+    /// The request has ended, so the network never accepts a proof for it.
+    RequestEnded,
+}
+
 #[async_trait]
 pub trait FulfillmentNetwork: Send + Sync + 'static {
     type NetworkRequest: NetworkRequest;
@@ -77,7 +86,7 @@ pub trait FulfillmentNetwork: Send + Sync + 'static {
         proof_bytes: Option<Vec<u8>>,
         domain: &[u8],
         signer: &NetworkSigner,
-    ) -> Result<()>;
+    ) -> Result<Submission>;
 
     /// Fail a fulfillment request after it failed in the cluster.
     async fn fail_request(

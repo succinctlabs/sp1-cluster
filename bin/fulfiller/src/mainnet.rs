@@ -6,7 +6,7 @@ use prost::Message;
 use sp1_cluster_artifact::{ArtifactError, ArtifactType};
 use sp1_cluster_common::proto::ProofRequest;
 use sp1_cluster_fulfillment::{
-    network::{CancelableKind, FulfillmentNetwork, NetworkRequest},
+    network::{CancelableKind, FulfillmentNetwork, NetworkRequest, Submission},
     prover_info::build_report_prover_info_body,
     request_error_from_extra_data,
 };
@@ -79,7 +79,7 @@ impl FulfillmentNetwork for MainnetFulfiller {
         proof_bytes: Option<Vec<u8>>,
         domain: &[u8],
         signer: &NetworkSigner,
-    ) -> Result<()> {
+    ) -> Result<Submission> {
         let nonce = self
             .network
             .clone()
@@ -108,8 +108,8 @@ impl FulfillmentNetwork for MainnetFulfiller {
             body: Some(body),
         };
 
-        self.network.clone().fulfill_proof(fulfill_request).await?;
-        Ok(())
+        let result = self.network.clone().fulfill_proof(fulfill_request).await;
+        settle_fulfill_result(result, || self.request_ended(&request.id)).await
     }
 
     async fn fail_request(
@@ -525,10 +525,121 @@ impl NetworkRequest for NetworkProofRequest {
     }
 }
 
+impl MainnetFulfiller {
+    async fn request_ended(&self, request_id: &str) -> Result<bool> {
+        let status = self
+            .network
+            .clone()
+            .get_proof_request_status(spn_network_types::GetProofRequestStatusRequest {
+                request_id: hex::decode(request_id)?,
+            })
+            .await?
+            .into_inner();
+        Ok(fulfillment_status_ends_request(status.fulfillment_status))
+    }
+}
+
+/// Older network versions also return `FAILED_PRECONDITION` for a proof that can succeed later,
+/// so the request's status decides whether the proof is retired.
+async fn settle_fulfill_result<T, F, Fut>(
+    result: Result<T, tonic::Status>,
+    request_ended: F,
+) -> Result<Submission>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<bool>>,
+{
+    let rejection = match result {
+        Ok(_) => return Ok(Submission::Accepted),
+        Err(e) if e.code() == tonic::Code::FailedPrecondition => e,
+        Err(e) => return Err(e.into()),
+    };
+    if request_ended().await? {
+        Ok(Submission::RequestEnded)
+    } else {
+        Err(rejection.into())
+    }
+}
+
+fn fulfillment_status_ends_request(fulfillment_status: i32) -> bool {
+    matches!(
+        spn_network_types::FulfillmentStatus::try_from(fulfillment_status),
+        Ok(spn_network_types::FulfillmentStatus::Fulfilled
+            | spn_network_types::FulfillmentStatus::Unfulfillable
+            | spn_network_types::FulfillmentStatus::Reverted
+            | spn_network_types::FulfillmentStatus::Expired)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    fn rejected(code: tonic::Code) -> Result<(), tonic::Status> {
+        Err(tonic::Status::new(code, "rejected"))
+    }
+
+    #[tokio::test]
+    async fn a_rejection_retires_the_proof_only_for_an_ended_request() {
+        let failed_precondition = tonic::Code::FailedPrecondition;
+        let ended = || async { Ok(true) };
+        let open = || async { Ok(false) };
+        let unreachable = || async { Err(anyhow::anyhow!("status read failed")) };
+
+        let outcome = settle_fulfill_result(rejected(failed_precondition), ended).await;
+        assert_eq!(outcome.unwrap(), Submission::RequestEnded);
+        // An older network rejects a proof that arrives before execution the same way.
+        assert!(settle_fulfill_result(rejected(failed_precondition), open)
+            .await
+            .is_err());
+        assert!(
+            settle_fulfill_result(rejected(failed_precondition), unreachable)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            settle_fulfill_result(Ok(()), unreachable).await.unwrap(),
+            Submission::Accepted
+        );
+    }
+
+    #[tokio::test]
+    async fn other_rejections_keep_the_proof_without_a_status_read() {
+        let never_read = || async { panic!("status read") };
+        for code in [
+            tonic::Code::Unavailable,
+            tonic::Code::Aborted,
+            tonic::Code::Internal,
+        ] {
+            assert!(
+                settle_fulfill_result(rejected(code), never_read)
+                    .await
+                    .is_err(),
+                "{code:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_final_statuses_end_a_request() {
+        use spn_network_types::FulfillmentStatus::*;
+        for (status, ended) in [
+            (UnspecifiedFulfillmentStatus, false),
+            (Requested, false),
+            (Assigned, false),
+            (Fulfilled, true),
+            (Unfulfillable, true),
+            (Reverted, true),
+            (Expired, true),
+        ] {
+            assert_eq!(
+                fulfillment_status_ends_request(status as i32),
+                ended,
+                "{status:?}"
+            );
+        }
+    }
 
     // Rows 10 ms apart, so no two share a second.
     fn spread(ids: std::ops::Range<u32>) -> impl Iterator<Item = (u64, u32)> {

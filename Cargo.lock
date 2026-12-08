@@ -9655,7 +9655,7 @@ dependencies = [
 [[package]]
 name = "spn-artifact-types"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=main#112379965d17f708dc3db90aa99485c9667dca0f"
+source = "git+https://github.com/succinctlabs/network?rev=cb7d474#cb7d474a956db7fa29a4f961e04d2b40756cdb7f"
 dependencies = [
  "prost 0.14.3",
  "serde",
@@ -9667,7 +9667,7 @@ dependencies = [
 [[package]]
 name = "spn-artifacts"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=main#112379965d17f708dc3db90aa99485c9667dca0f"
+source = "git+https://github.com/succinctlabs/network?rev=cb7d474#cb7d474a956db7fa29a4f961e04d2b40756cdb7f"
 dependencies = [
  "anyhow",
  "aws-config",
@@ -9689,12 +9689,12 @@ dependencies = [
 [[package]]
 name = "spn-bidding"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=main#112379965d17f708dc3db90aa99485c9667dca0f"
+source = "git+https://github.com/succinctlabs/network?rev=cb7d474#cb7d474a956db7fa29a4f961e04d2b40756cdb7f"
 
 [[package]]
 name = "spn-metrics"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=main#112379965d17f708dc3db90aa99485c9667dca0f"
+source = "git+https://github.com/succinctlabs/network?rev=cb7d474#cb7d474a956db7fa29a4f961e04d2b40756cdb7f"
 dependencies = [
  "axum 0.7.9",
  "eyre",
@@ -9713,7 +9713,7 @@ dependencies = [
 [[package]]
 name = "spn-network-types"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=main#112379965d17f708dc3db90aa99485c9667dca0f"
+source = "git+https://github.com/succinctlabs/network?rev=cb7d474#cb7d474a956db7fa29a4f961e04d2b40756cdb7f"
 dependencies = [
  "alloy",
  "alloy-primitives",
@@ -9730,7 +9730,7 @@ dependencies = [
 [[package]]
 name = "spn-pricing"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=main#112379965d17f708dc3db90aa99485c9667dca0f"
+source = "git+https://github.com/succinctlabs/network?rev=cb7d474#cb7d474a956db7fa29a4f961e04d2b40756cdb7f"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -9741,7 +9741,7 @@ dependencies = [
 [[package]]
 name = "spn-utils"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=main#112379965d17f708dc3db90aa99485c9667dca0f"
+source = "git+https://github.com/succinctlabs/network?rev=cb7d474#cb7d474a956db7fa29a4f961e04d2b40756cdb7f"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",

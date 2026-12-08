@@ -1,5 +1,5 @@
 use crate::metrics::FulfillerMetrics;
-use crate::network::{FulfillmentNetwork, NetworkRequest};
+use crate::network::{FulfillmentNetwork, NetworkRequest, Submission};
 use alloy_primitives::{Address, B256};
 use anyhow::{anyhow, Result};
 use futures::{future::join_all, StreamExt, TryFutureExt};
@@ -401,9 +401,16 @@ impl<A: ArtifactClient + CompressedUpload, N: FulfillmentNetwork> Fulfiller<A, N
             let request_id = request.id.clone();
             async move {
                 match self_clone.submit_request(request).await {
-                    Ok(_) => {
+                    Ok(Submission::Accepted) => {
                         info!("submitted request 0x{}", request_id);
                         self_clone.metrics.requests_submitted.increment(1);
+                        self_clone.metrics.total_requests_processed.increment(1);
+                    }
+                    Ok(Submission::RequestEnded) => {
+                        warn!(
+                            "request 0x{} ended before its proof was accepted",
+                            request_id
+                        );
                         self_clone.metrics.total_requests_processed.increment(1);
                     }
                     Err(e) => {
@@ -452,7 +459,7 @@ impl<A: ArtifactClient + CompressedUpload, N: FulfillmentNetwork> Fulfiller<A, N
         Ok(())
     }
 
-    async fn submit_request(&self, request: ProofRequest) -> Result<()> {
+    async fn submit_request(&self, request: ProofRequest) -> Result<Submission> {
         // Download the raw proof bytes from the artifact.
         let proof_bytes = if let Some(id) = request.proof_artifact_id.clone() {
             if N::should_download_proofs() {
@@ -480,13 +487,15 @@ impl<A: ArtifactClient + CompressedUpload, N: FulfillmentNetwork> Fulfiller<A, N
                 })
                 .map_err(|e| anyhow!("failed to update proof request status: {}", e))
                 .await?;
-            return Ok(());
+            return Ok(Submission::Accepted);
         };
 
         // Submit the fulfill request to the network.
+        let mut submission = Submission::Accepted;
         if !self.disable_fulfillment {
             let _nonce_guard = self.nonce_lock.lock().await;
-            self.network
+            submission = self
+                .network
                 .submit_request(&request, proof_bytes, self.domain.as_slice(), &self.signer)
                 .await?;
         }
@@ -508,7 +517,7 @@ impl<A: ArtifactClient + CompressedUpload, N: FulfillmentNetwork> Fulfiller<A, N
                 .await?;
         }
 
-        Ok(())
+        Ok(submission)
     }
 
     /// Checks for requests on the cluster that have failed and fails them on the network.
