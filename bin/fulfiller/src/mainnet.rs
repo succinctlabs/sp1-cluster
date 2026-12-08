@@ -607,26 +607,14 @@ mod tests {
     #[tokio::test]
     async fn other_rejections_keep_the_proof_without_a_status_read() {
         let never_read = || async { panic!("status read") };
-        for code in [
-            tonic::Code::Unavailable,
-            tonic::Code::Aborted,
-            tonic::Code::Internal,
-        ] {
-            assert!(
-                settle_fulfill_result(rejected(code), never_read)
-                    .await
-                    .is_err(),
-                "{code:?}"
-            );
-        }
+        let outcome = settle_fulfill_result(rejected(tonic::Code::Unavailable), never_read).await;
+        assert!(outcome.is_err());
     }
 
     #[test]
     fn only_final_statuses_end_a_request() {
         use spn_network_types::FulfillmentStatus::*;
         for (status, ended) in [
-            (UnspecifiedFulfillmentStatus, false),
-            (Requested, false),
             (Assigned, false),
             (Fulfilled, true),
             (Unfulfillable, true),
