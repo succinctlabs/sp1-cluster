@@ -10,7 +10,7 @@ use tokio::sync::OwnedRwLockWriteGuard;
 use tonic::Status;
 
 use crate::{
-    estimate_duration, track_latency, util::worker_type_from_task_type, Coordinator,
+    estimate_duration, is_final, track_latency, util::worker_type_from_task_type, Coordinator,
     CoordinatorState, GpuAttempt, Proof, Task, Worker,
 };
 
@@ -228,7 +228,7 @@ impl AssignmentPolicy for DefaultPolicy {
                 }
                 let task = task.unwrap();
                 // If the task is already finalized, remove it from the queue
-                if task.status == TaskStatus::Succeeded || task.status == TaskStatus::FailedFatal {
+                if is_final(task.status) {
                     tracing::warn!(
                         "gpu queue task is already finalized {} {}",
                         queue_task.0.proof_id,
@@ -261,7 +261,7 @@ impl AssignmentPolicy for DefaultPolicy {
                 }
                 let task = task.unwrap();
                 // If the task is already finalized, remove it from the queue
-                if task.status == TaskStatus::Succeeded || task.status == TaskStatus::FailedFatal {
+                if is_final(task.status) {
                     tracing::warn!(
                         "cpu queue task is already finalized {} {}",
                         queue_task.0.proof_id,
