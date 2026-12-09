@@ -63,12 +63,14 @@ pub trait NetworkRequest: Send + Sync + 'static {
     fn stdin_private(&self) -> bool;
 }
 
-/// The network's answer to a submitted proof.
+/// The result of submitting a finished proof. Each result marks the proof handled, so the fulfiller
+/// does not send it again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Submission {
-    /// The network recorded the proof.
+    /// The network answered OK. The network also answers OK for a duplicate proof and for an
+    /// invalid proof that ended the request. So OK does not mean the network recorded the proof.
     Accepted,
-    /// The request has ended, so the network never accepts a proof for it.
+    /// The request has ended, so a resent proof cannot change it.
     RequestEnded,
     /// No proof was sent to the network.
     Skipped,
