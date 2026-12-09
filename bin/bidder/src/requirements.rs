@@ -28,6 +28,8 @@ mod tests {
                 min_success_rate_percentage: "98".to_string(),
                 performance_lookback_hours: 1,
                 min_resolved_requests_to_evaluate: 1,
+                failure_count: 3,
+                failure_window_seconds: 1200,
             }),
         }
     }

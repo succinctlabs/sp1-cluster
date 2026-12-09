@@ -326,8 +326,7 @@ impl Bidder {
                 .unwrap_or_default();
             error!(
                 suspended_until,
-                "prover is SUSPENDED for performance below the network requirements; \
-                 bidding is paused until {ends_at}"
+                "prover is SUSPENDED by the whitelister; bidding is paused until {ends_at}"
             );
         } else if !is_suspended && previous > 0 {
             info!("prover suspension expired; resuming bidding");
