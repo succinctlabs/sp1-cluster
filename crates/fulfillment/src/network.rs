@@ -70,6 +70,8 @@ pub enum Submission {
     Accepted,
     /// The request has ended, so the network never accepts a proof for it.
     RequestEnded,
+    /// No proof was sent to the network.
+    Skipped,
 }
 
 #[async_trait]

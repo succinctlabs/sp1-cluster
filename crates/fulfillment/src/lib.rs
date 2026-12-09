@@ -413,6 +413,10 @@ impl<A: ArtifactClient + CompressedUpload, N: FulfillmentNetwork> Fulfiller<A, N
                         );
                         self_clone.metrics.total_requests_processed.increment(1);
                     }
+                    Ok(Submission::Skipped) => {
+                        info!("skipped submitting request 0x{}", request_id);
+                        self_clone.metrics.total_requests_processed.increment(1);
+                    }
                     Err(e) => {
                         error!("failed to submit request 0x{}: {:?}", request_id, e);
                         self_clone.metrics.request_submission_failures.increment(1);
@@ -487,18 +491,18 @@ impl<A: ArtifactClient + CompressedUpload, N: FulfillmentNetwork> Fulfiller<A, N
                 })
                 .map_err(|e| anyhow!("failed to update proof request status: {}", e))
                 .await?;
-            return Ok(Submission::Accepted);
+            return Ok(Submission::Skipped);
         };
 
         // Submit the fulfill request to the network.
-        let mut submission = Submission::Accepted;
-        if !self.disable_fulfillment {
+        let submission = if self.disable_fulfillment {
+            Submission::Skipped
+        } else {
             let _nonce_guard = self.nonce_lock.lock().await;
-            submission = self
-                .network
+            self.network
                 .submit_request(&request, proof_bytes, self.domain.as_slice(), &self.signer)
-                .await?;
-        }
+                .await?
+        };
 
         // Update the status to fulfilled on the cluster.
         self.cluster
