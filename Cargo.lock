@@ -9655,7 +9655,7 @@ dependencies = [
 [[package]]
 name = "spn-artifact-types"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=farhad%2Ffulfill-outcome#4c13d02969ab20f7af8063a14e80ed76f52e7758"
+source = "git+https://github.com/succinctlabs/network?branch=main#03188f95b743f9f3038820a4641ef320f04283ca"
 dependencies = [
  "prost 0.14.3",
  "serde",
@@ -9667,7 +9667,7 @@ dependencies = [
 [[package]]
 name = "spn-artifacts"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=farhad%2Ffulfill-outcome#4c13d02969ab20f7af8063a14e80ed76f52e7758"
+source = "git+https://github.com/succinctlabs/network?branch=main#03188f95b743f9f3038820a4641ef320f04283ca"
 dependencies = [
  "anyhow",
  "aws-config",
@@ -9689,12 +9689,12 @@ dependencies = [
 [[package]]
 name = "spn-bidding"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=farhad%2Ffulfill-outcome#4c13d02969ab20f7af8063a14e80ed76f52e7758"
+source = "git+https://github.com/succinctlabs/network?branch=main#03188f95b743f9f3038820a4641ef320f04283ca"
 
 [[package]]
 name = "spn-metrics"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=farhad%2Ffulfill-outcome#4c13d02969ab20f7af8063a14e80ed76f52e7758"
+source = "git+https://github.com/succinctlabs/network?branch=main#03188f95b743f9f3038820a4641ef320f04283ca"
 dependencies = [
  "axum 0.7.9",
  "eyre",
@@ -9713,7 +9713,7 @@ dependencies = [
 [[package]]
 name = "spn-network-types"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=farhad%2Ffulfill-outcome#4c13d02969ab20f7af8063a14e80ed76f52e7758"
+source = "git+https://github.com/succinctlabs/network?branch=main#03188f95b743f9f3038820a4641ef320f04283ca"
 dependencies = [
  "alloy",
  "alloy-primitives",
@@ -9730,7 +9730,7 @@ dependencies = [
 [[package]]
 name = "spn-pricing"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=farhad%2Ffulfill-outcome#4c13d02969ab20f7af8063a14e80ed76f52e7758"
+source = "git+https://github.com/succinctlabs/network?branch=main#03188f95b743f9f3038820a4641ef320f04283ca"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -9741,7 +9741,7 @@ dependencies = [
 [[package]]
 name = "spn-utils"
 version = "0.1.0"
-source = "git+https://github.com/succinctlabs/network?branch=farhad%2Ffulfill-outcome#4c13d02969ab20f7af8063a14e80ed76f52e7758"
+source = "git+https://github.com/succinctlabs/network?branch=main#03188f95b743f9f3038820a4641ef320f04283ca"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
