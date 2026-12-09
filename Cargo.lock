@@ -3239,7 +3239,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.2",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3469,7 +3469,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5232,7 +5232,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6380,7 +6380,7 @@ version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "343d3bd7056eda839b03204e68deff7d1b13aba7af2b2fd16890697274262ee7"
 dependencies = [
- "heck 0.4.1",
+ "heck 0.5.0",
  "itertools 0.14.0",
  "log",
  "multimap",
@@ -6565,7 +6565,7 @@ dependencies = [
  "once_cell",
  "socket2 0.6.5",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -7164,7 +7164,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.11.0",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7739,7 +7739,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 [[package]]
 name = "slop-air"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "p3-air",
 ]
@@ -7758,7 +7758,7 @@ dependencies = [
 [[package]]
 name = "slop-algebra"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "itertools 0.14.0",
  "p3-field",
@@ -7768,7 +7768,7 @@ dependencies = [
 [[package]]
 name = "slop-alloc"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "serde",
  "slop-algebra 6.10.0 (git+https://github.com/succinctlabs/sp1?branch=main)",
@@ -7778,7 +7778,7 @@ dependencies = [
 [[package]]
 name = "slop-baby-bear"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "lazy_static",
  "p3-baby-bear",
@@ -7792,7 +7792,7 @@ dependencies = [
 [[package]]
 name = "slop-basefold"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "derive-where",
  "itertools 0.14.0",
@@ -7814,7 +7814,7 @@ dependencies = [
 [[package]]
 name = "slop-basefold-prover"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "derive-where",
  "itertools 0.14.0",
@@ -7854,7 +7854,7 @@ dependencies = [
 [[package]]
 name = "slop-bn254"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "ff",
  "p3-bn254-fr",
@@ -7880,7 +7880,7 @@ dependencies = [
 [[package]]
 name = "slop-challenger"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "p3-challenger",
  "serde",
@@ -7891,7 +7891,7 @@ dependencies = [
 [[package]]
 name = "slop-commit"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "p3-commit",
  "serde",
@@ -7901,7 +7901,7 @@ dependencies = [
 [[package]]
 name = "slop-dft"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "p3-dft",
  "serde",
@@ -7914,7 +7914,7 @@ dependencies = [
 [[package]]
 name = "slop-fri"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "p3-fri",
 ]
@@ -7922,7 +7922,7 @@ dependencies = [
 [[package]]
 name = "slop-futures"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "crossbeam",
  "futures",
@@ -7936,7 +7936,7 @@ dependencies = [
 [[package]]
 name = "slop-jagged"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "itertools 0.14.0",
  "num_cpus",
@@ -7966,7 +7966,7 @@ dependencies = [
 [[package]]
 name = "slop-keccak-air"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "p3-keccak-air",
 ]
@@ -7989,7 +7989,7 @@ dependencies = [
 [[package]]
 name = "slop-koala-bear"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "lazy_static",
  "p3-koala-bear",
@@ -8003,7 +8003,7 @@ dependencies = [
 [[package]]
 name = "slop-matrix"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "p3-matrix",
 ]
@@ -8011,7 +8011,7 @@ dependencies = [
 [[package]]
 name = "slop-maybe-rayon"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "p3-maybe-rayon",
 ]
@@ -8019,7 +8019,7 @@ dependencies = [
 [[package]]
 name = "slop-merkle-tree"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "itertools 0.14.0",
  "p3-merkle-tree",
@@ -8043,7 +8043,7 @@ dependencies = [
 [[package]]
 name = "slop-multilinear"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "derive-where",
  "num_cpus",
@@ -8070,7 +8070,7 @@ dependencies = [
 [[package]]
 name = "slop-poseidon2"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "p3-poseidon2",
 ]
@@ -8084,12 +8084,12 @@ checksum = "91992a8acf6a9a4c52dee00142840d30c8cc9bbb3ff30ca3d56dcde428a591dd"
 [[package]]
 name = "slop-primitives"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 
 [[package]]
 name = "slop-stacked"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "derive-where",
  "itertools 0.14.0",
@@ -8109,7 +8109,7 @@ dependencies = [
 [[package]]
 name = "slop-sumcheck"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "itertools 0.14.0",
  "rayon",
@@ -8134,7 +8134,7 @@ dependencies = [
 [[package]]
 name = "slop-symmetric"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "p3-symmetric",
 ]
@@ -8142,7 +8142,7 @@ dependencies = [
 [[package]]
 name = "slop-tensor"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "arrayvec",
  "derive-where",
@@ -8160,7 +8160,7 @@ dependencies = [
 [[package]]
 name = "slop-uni-stark"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "p3-uni-stark",
 ]
@@ -8168,7 +8168,7 @@ dependencies = [
 [[package]]
 name = "slop-utils"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "p3-util",
  "tracing-forest",
@@ -8178,7 +8178,7 @@ dependencies = [
 [[package]]
 name = "slop-whir"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "derive-where",
  "itertools 0.14.0",
@@ -8243,7 +8243,7 @@ dependencies = [
 [[package]]
 name = "sp1-build"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "anyhow",
  "cargo_metadata 0.18.1",
@@ -8603,7 +8603,7 @@ dependencies = [
 [[package]]
 name = "sp1-core-executor"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -8640,7 +8640,7 @@ dependencies = [
 [[package]]
 name = "sp1-core-executor-runner"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "base64 0.22.1",
  "bincode",
@@ -8661,7 +8661,7 @@ dependencies = [
 [[package]]
 name = "sp1-core-executor-runner-binary"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "bincode",
  "crash-handler",
@@ -8675,7 +8675,7 @@ dependencies = [
 [[package]]
 name = "sp1-core-machine"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -8718,7 +8718,7 @@ dependencies = [
 [[package]]
 name = "sp1-curves"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "cfg-if",
  "curve25519-dalek",
@@ -8740,7 +8740,7 @@ dependencies = [
 [[package]]
 name = "sp1-derive"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8750,7 +8750,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-air"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "lazy_static",
  "slop-air",
@@ -8765,7 +8765,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-basefold"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "itertools 0.14.0",
  "rand 0.8.8",
@@ -8798,7 +8798,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-challenger"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "slop-algebra 6.10.0 (git+https://github.com/succinctlabs/sp1?branch=main)",
  "slop-alloc",
@@ -8813,7 +8813,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-commit"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "itertools 0.14.0",
  "rand 0.8.8",
@@ -8841,7 +8841,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-cudart"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "crossbeam",
  "futures",
@@ -8870,7 +8870,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-jagged-assist"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "futures",
  "itertools 0.14.0",
@@ -8896,7 +8896,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-jagged-sumcheck"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "futures",
  "itertools 0.14.0",
@@ -8918,7 +8918,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-jagged-tracegen"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "futures",
  "itertools 0.14.0",
@@ -8946,7 +8946,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-logup-gkr"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "futures",
  "itertools 0.14.0",
@@ -8982,7 +8982,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-merkle-tree"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "slop-algebra 6.10.0 (git+https://github.com/succinctlabs/sp1?branch=main)",
  "slop-alloc",
@@ -9007,7 +9007,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-prover"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "clap",
  "serde",
@@ -9042,7 +9042,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-shard-prover"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "serde_json",
  "slop-air",
@@ -9078,7 +9078,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-sys"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "cbindgen",
  "cmake",
@@ -9094,7 +9094,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-tracegen"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "futures",
  "rayon",
@@ -9119,7 +9119,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-tracing"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "sp1-gpu-cudart",
  "tracing",
@@ -9129,7 +9129,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-utils"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "slop-algebra 6.10.0 (git+https://github.com/succinctlabs/sp1?branch=main)",
  "slop-alloc",
@@ -9142,7 +9142,7 @@ dependencies = [
 [[package]]
 name = "sp1-gpu-zerocheck"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "itertools 0.14.0",
  "rand 0.8.8",
@@ -9173,7 +9173,7 @@ dependencies = [
 [[package]]
 name = "sp1-hypercube"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "arrayref",
  "deepsize2",
@@ -9219,7 +9219,7 @@ dependencies = [
 [[package]]
 name = "sp1-jit"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "dynasmrt",
  "hashbrown 0.14.5",
@@ -9271,7 +9271,7 @@ dependencies = [
 [[package]]
 name = "sp1-primitives"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "bincode",
  "blake3",
@@ -9294,7 +9294,7 @@ dependencies = [
 [[package]]
 name = "sp1-prover"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "anyhow",
  "bincode",
@@ -9350,7 +9350,7 @@ dependencies = [
 [[package]]
 name = "sp1-prover-types"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "anyhow",
  "async-scoped",
@@ -9374,7 +9374,7 @@ dependencies = [
 [[package]]
 name = "sp1-recursion-circuit"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "bincode",
  "itertools 0.14.0",
@@ -9413,7 +9413,7 @@ dependencies = [
 [[package]]
 name = "sp1-recursion-compiler"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "backtrace",
  "cfg-if",
@@ -9433,7 +9433,7 @@ dependencies = [
 [[package]]
 name = "sp1-recursion-executor"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "backtrace",
  "cfg-if",
@@ -9456,7 +9456,7 @@ dependencies = [
 [[package]]
 name = "sp1-recursion-gnark-ffi"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "anyhow",
  "bincode",
@@ -9479,7 +9479,7 @@ dependencies = [
 [[package]]
 name = "sp1-recursion-machine"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "itertools 0.14.0",
  "rand 0.8.8",
@@ -9500,7 +9500,7 @@ dependencies = [
 [[package]]
 name = "sp1-sdk"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "alloy-primitives",
  "alloy-signer",
@@ -9572,7 +9572,7 @@ dependencies = [
 [[package]]
 name = "sp1-verifier"
 version = "6.10.0"
-source = "git+https://github.com/succinctlabs/sp1?branch=main#2ff177d60023b0019385772eaef968957bd39ef7"
+source = "git+https://github.com/succinctlabs/sp1?branch=main#f37456d2a5cc099935363d18c2717f7f7db65725"
 dependencies = [
  "bincode",
  "blake3",
@@ -10253,7 +10253,7 @@ dependencies = [
  "getrandom 0.4.1",
  "once_cell",
  "rustix 1.1.3",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
