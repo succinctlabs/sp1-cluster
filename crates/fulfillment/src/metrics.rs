@@ -7,8 +7,8 @@ use spn_metrics::{
 #[derive(Metrics, Clone)]
 #[metrics(scope = "fulfiller")]
 pub struct FulfillerMetrics {
-    /// The number of proof submissions the network answered OK. This also counts a duplicate
-    /// proof and an invalid proof that ended the request.
+    /// The number of proofs the network recorded. A network that predates `FulfillOutcome` adds
+    /// each duplicate proof and each invalid proof that ended the request.
     pub requests_submitted: Counter,
 
     /// The number of proof request submission attempts that failed.

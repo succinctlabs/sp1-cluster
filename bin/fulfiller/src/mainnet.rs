@@ -12,7 +12,7 @@ use sp1_cluster_fulfillment::{
 };
 use sp1_sdk::network::signer::NetworkSigner;
 use spn_artifacts::{Artifact, ArtifactTooLarge};
-use spn_network_types::error_trace::ErrorTrace;
+use spn_network_types::{error_trace::ErrorTrace, FulfillOutcome};
 
 /// SPN (SP1 Prover Network) implementation of FulfillmentNetwork.
 #[derive(Clone)]
@@ -108,8 +108,13 @@ impl FulfillmentNetwork for MainnetFulfiller {
             body: Some(body),
         };
 
-        let result = self.network.clone().fulfill_proof(fulfill_request).await;
-        settle_fulfill_result(result, || self.request_ended(&request.id)).await
+        let outcome = self
+            .network
+            .clone()
+            .fulfill_proof(fulfill_request)
+            .await
+            .map(|response| response.into_inner().body.unwrap_or_default().outcome());
+        settle_fulfill_result(outcome, || self.request_ended(&request.id)).await
     }
 
     async fn fail_request(
@@ -541,8 +546,8 @@ impl MainnetFulfiller {
 
 /// Older network versions also return `FAILED_PRECONDITION` for a proof that can succeed later,
 /// so the request's status decides whether the proof is retired.
-async fn settle_fulfill_result<T, F, Fut>(
-    result: Result<T, tonic::Status>,
+async fn settle_fulfill_result<F, Fut>(
+    result: Result<FulfillOutcome, tonic::Status>,
     request_ended: F,
 ) -> Result<Submission>
 where
@@ -550,7 +555,12 @@ where
     Fut: std::future::Future<Output = Result<bool>>,
 {
     let rejection = match result {
-        Ok(_) => return Ok(Submission::Accepted),
+        // A network that predates the outcome answers OK without one.
+        Ok(FulfillOutcome::ProofRecorded | FulfillOutcome::UnspecifiedFulfillOutcome) => {
+            return Ok(Submission::Accepted)
+        }
+        Ok(FulfillOutcome::AlreadyFulfilled) => return Ok(Submission::RequestEnded),
+        Ok(FulfillOutcome::ProofInvalid) => return Ok(Submission::ProofInvalid),
         Err(e) if e.code() == tonic::Code::FailedPrecondition => e,
         Err(e) => return Err(e.into()),
     };
@@ -576,7 +586,7 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    fn rejected(code: tonic::Code) -> Result<(), tonic::Status> {
+    fn rejected(code: tonic::Code) -> Result<FulfillOutcome, tonic::Status> {
         Err(tonic::Status::new(code, "rejected"))
     }
 
@@ -598,10 +608,23 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(
-            settle_fulfill_result(Ok(()), unreachable).await.unwrap(),
-            Submission::Accepted
-        );
+    }
+
+    #[tokio::test]
+    async fn an_ok_answer_is_settled_by_its_outcome() {
+        let never_read = || async { panic!("status read") };
+        for (outcome, submission) in [
+            (FulfillOutcome::ProofRecorded, Submission::Accepted),
+            (
+                FulfillOutcome::UnspecifiedFulfillOutcome,
+                Submission::Accepted,
+            ),
+            (FulfillOutcome::AlreadyFulfilled, Submission::RequestEnded),
+            (FulfillOutcome::ProofInvalid, Submission::ProofInvalid),
+        ] {
+            let settled = settle_fulfill_result(Ok(outcome), never_read).await;
+            assert_eq!(settled.unwrap(), submission, "{outcome:?}");
+        }
     }
 
     #[tokio::test]

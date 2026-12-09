@@ -413,6 +413,13 @@ impl<A: ArtifactClient + CompressedUpload, N: FulfillmentNetwork> Fulfiller<A, N
                         );
                         self_clone.metrics.total_requests_processed.increment(1);
                     }
+                    Ok(Submission::ProofInvalid) => {
+                        error!(
+                            "network found the proof for request 0x{} invalid and failed the request",
+                            request_id
+                        );
+                        self_clone.metrics.total_requests_processed.increment(1);
+                    }
                     Ok(Submission::Skipped) => {
                         info!("skipped submitting request 0x{}", request_id);
                         self_clone.metrics.total_requests_processed.increment(1);

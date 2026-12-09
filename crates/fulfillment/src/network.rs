@@ -67,11 +67,13 @@ pub trait NetworkRequest: Send + Sync + 'static {
 /// does not send it again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Submission {
-    /// The network answered OK. The network also answers OK for a duplicate proof and for an
-    /// invalid proof that ended the request. So OK does not mean the network recorded the proof.
+    /// The network recorded the proof. A network that predates `FulfillOutcome` answers the same
+    /// OK for a duplicate proof and for an invalid proof, and both land here.
     Accepted,
     /// The request has ended, so a resent proof cannot change it.
     RequestEnded,
+    /// The network found the proof invalid and marked the request unfulfillable.
+    ProofInvalid,
     /// No proof was sent to the network.
     Skipped,
 }
