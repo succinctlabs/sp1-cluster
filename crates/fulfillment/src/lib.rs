@@ -408,14 +408,14 @@ impl<A: ArtifactClient + CompressedUpload, N: FulfillmentNetwork> Fulfiller<A, N
                     }
                     Ok(Submission::RequestEnded) => {
                         warn!(
-                            "request 0x{} ended before its proof was accepted",
+                            "request 0x{} had already ended, so its proof was not recorded",
                             request_id
                         );
                         self_clone.metrics.total_requests_processed.increment(1);
                     }
                     Ok(Submission::ProofInvalid) => {
                         error!(
-                            "network found the proof for request 0x{} invalid and failed the request",
+                            "network found the proof for request 0x{} invalid",
                             request_id
                         );
                         self_clone.metrics.total_requests_processed.increment(1);

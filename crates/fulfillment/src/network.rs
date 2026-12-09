@@ -72,7 +72,7 @@ pub enum Submission {
     Accepted,
     /// The request has ended, so a resent proof cannot change it.
     RequestEnded,
-    /// The network found the proof invalid and marked the request unfulfillable.
+    /// The network found the proof invalid, so it did not record the proof.
     ProofInvalid,
     /// No proof was sent to the network.
     Skipped,
