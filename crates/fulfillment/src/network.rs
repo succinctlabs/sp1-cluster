@@ -63,6 +63,21 @@ pub trait NetworkRequest: Send + Sync + 'static {
     fn stdin_private(&self) -> bool;
 }
 
+/// The result of submitting a finished proof. Each result marks the proof handled, so the fulfiller
+/// does not send it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Submission {
+    /// The network recorded the proof. A network that predates `FulfillOutcome` answers the same
+    /// OK for a duplicate proof and for an invalid proof, and both land here.
+    Accepted,
+    /// The request has ended, so a resent proof cannot change it.
+    RequestEnded,
+    /// The network found the proof invalid, so it did not record the proof.
+    ProofInvalid,
+    /// No proof was sent to the network.
+    Skipped,
+}
+
 #[async_trait]
 pub trait FulfillmentNetwork: Send + Sync + 'static {
     type NetworkRequest: NetworkRequest;
@@ -77,7 +92,7 @@ pub trait FulfillmentNetwork: Send + Sync + 'static {
         proof_bytes: Option<Vec<u8>>,
         domain: &[u8],
         signer: &NetworkSigner,
-    ) -> Result<()>;
+    ) -> Result<Submission>;
 
     /// Fail a fulfillment request after it failed in the cluster.
     async fn fail_request(
