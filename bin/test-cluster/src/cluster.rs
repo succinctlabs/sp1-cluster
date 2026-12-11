@@ -74,7 +74,7 @@ impl ClusterAddrs {
 }
 
 /// How long `start()` waits for all requested workers to register with the coordinator.
-/// Generous: CPU nodes download groth16+plonk circuit artifacts before connecting.
+/// Allows time for CPU nodes in `SP1_CLUSTER_CPU_ONLY` builds to download circuit artifacts before connecting.
 const WORKER_READY_TIMEOUT: Duration = Duration::from_mins(30);
 
 /// Marker bound for everything the cluster needs from an artifact store.

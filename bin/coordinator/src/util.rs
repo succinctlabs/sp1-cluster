@@ -19,6 +19,7 @@ use crate::{
     COORDINATOR_PERIODIC_INTERVAL,
 };
 use sp1_cluster_common::proto::{TaskType, WorkerType};
+use sp1_cluster_common::util::worker_type_from_task_type;
 
 pub type Middleware =
     ServiceBuilder<Stack<BearerAuthLayer, Stack<GrpcWebLayer, Stack<OkLayer, Identity>>>>;
@@ -129,13 +130,6 @@ pub fn estimate_gpu_duration(task_counts: &HashMap<TaskType, i32>) -> Duration {
     }
 
     total_duration
-}
-
-pub(crate) fn worker_type_from_task_type(task_type: TaskType) -> WorkerType {
-    match WorkerType::from_task_type(task_type) {
-        WorkerType::Gpu if option_env!("SP1_CLUSTER_CPU_ONLY").is_some() => WorkerType::Cpu,
-        worker_type => worker_type,
-    }
 }
 
 #[cfg(test)]

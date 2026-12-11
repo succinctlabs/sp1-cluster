@@ -139,8 +139,7 @@ COPY --from=build --chown=appuser:appgroup --chmod=755 /sp1-cluster-node /app/sp
 # Fail the build if the binary links a library the base image lacks.
 RUN out="$(ldd /app/sp1-cluster-node)" && ! printf '%s\n' "$out" | grep 'not found'
 
-# Circuit artifact cache. Only WORKER_TYPE=ALL reads it, because the wrap step
-# runs here.
+# Circuit artifact cache for Groth16 and PLONK wrap tasks.
 ENV SP1_GROTH16_CIRCUIT_PATH=/var/cache/sp1/circuits/groth16 \
   SP1_PLONK_CIRCUIT_PATH=/var/cache/sp1/circuits/plonk
 RUN mkdir -p "$SP1_GROTH16_CIRCUIT_PATH" "$SP1_PLONK_CIRCUIT_PATH" && \

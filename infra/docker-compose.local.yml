@@ -79,7 +79,7 @@ services:
   # it the volume first.
   circuit-cache-init:
     image: busybox:stable
-    entrypoint: ["/bin/sh", "-c", "chown -R 1001:1001 /var/cache/sp1/circuits"]
+    entrypoint: ["/bin/sh", "-c", "chown 1001:1001 /var/cache/sp1/circuits"]
     volumes:
       - circuit-cache:/var/cache/sp1/circuits
 
@@ -99,12 +99,9 @@ services:
       - SP1_WORKER_NUMBER_OF_SEND_SPLICE_WORKERS_PER_SPLICE=4
       - SP1_WORKER_SEND_SPLICE_INPUT_BUFFER_SIZE_PER_SPLICE=4
       - MINIMAL_TRACE_CHUNK_THRESHOLD=33554432
-      - WORKER_PLONK_WRAP_WEIGHT=14
       - RUST_LOG=info
       - OTLP_ENDPOINT=http://alloy:4317
       - PROOF_DURATIONS_CSV=/data/proof_durations.csv
-      - SP1_GROTH16_CIRCUIT_PATH=/var/cache/sp1/circuits/groth16
-      - SP1_PLONK_CIRCUIT_PATH=/var/cache/sp1/circuits/plonk
       # - SP1_WORKER_USE_FIXED_PK=true
     build:
       context: ..
@@ -112,8 +109,6 @@ services:
       secrets:
         - private_pull_token
     command: ["/bin/sh", "-c", "/node"]
-    volumes:
-      - circuit-cache:/var/cache/sp1/circuits
 
   gpu0:
     extends:

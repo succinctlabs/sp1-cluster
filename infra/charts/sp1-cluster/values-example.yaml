@@ -34,35 +34,19 @@ redis-store:
 cpu-node:
   enabled: true
   replicaCount: 1
-  # Workaround to allow circuit artifacts volume to be writable, since hostPath volumes are only
-  # writable by root.
-  securityContext:
-    runAsUser: 0
-    runAsGroup: 0
-    fsGroup: 0
-  # Mount circuit artifacts from the host so that the artifacts are preserved across restarts.
   volumes:
-    - name: sp1-circuits
-      hostPath:
-        # Change this to any desired path on the host where circuit artifacts should be stored.
-        path: /tmp/.sp1/circuits
-        type: DirectoryOrCreate
     # Memory-backed /dev/shm. Without it, k8s gives /dev/shm a tiny default that
     # floors the worker's auto-detected max_weight = min(RAM, /dev/shm) to ~0.
     # Size this to the memory limit.
     - name: dshm
       emptyDir:
         medium: Memory
-        sizeLimit: 96Gi
+        sizeLimit: 48Gi
   volumeMounts:
-    - name: sp1-circuits
-      mountPath: /var/cache/sp1/circuits
     - name: dshm
       mountPath: /dev/shm
   extraEnv:
     NODE_COORDINATOR_RPC: http://coordinator-grpc:50051
-    SP1_GROTH16_CIRCUIT_PATH: /var/cache/sp1/circuits/groth16
-    SP1_PLONK_CIRCUIT_PATH: /var/cache/sp1/circuits/plonk
     # WORKER_MAX_WEIGHT_OVERRIDE is auto-detected from the pod's cgroup
     # memory limit; only set it if the auto-detect picks the wrong value.
     NODE_ARTIFACT_STORE: redis
@@ -77,13 +61,12 @@ cpu-node:
           name: cluster-secrets
           key: CLUSTER_ACCESS_TOKEN
   resources:
-    # At least 96 GB of RAM to fit Controller + PlonkWrap concurrently.
     requests:
       cpu: 4
-      memory: 96Gi
+      memory: 48Gi
     limits:
       cpu: 8
-      memory: 96Gi
+      memory: 48Gi
   image:
     tag: "base-v2.9.1"
   imagePullSecrets:
@@ -96,6 +79,27 @@ cpu-node:
 gpu-node:
   enabled: true
   replicaCount: 2
+  # hostPath directories belong to root, while the worker runs as UID 1001.
+  initContainers:
+    - name: circuit-cache-owner
+      # Use the same tag as image.tag below, so a new host downloads only one image.
+      image: ghcr.io/succinctlabs/sp1-cluster:node-gpu-v2.9.1
+      securityContext:
+        runAsUser: 0
+      command: ["/bin/sh", "-c", "chown 1001:1001 /var/cache/sp1/circuits"]
+      volumeMounts:
+        - name: sp1-circuits
+          mountPath: /var/cache/sp1/circuits
+  # Keep circuit artifacts on the host so pod restarts skip re-downloading.
+  volumes:
+    - name: sp1-circuits
+      hostPath:
+        # Shared by all GPU pods on the host. Avoid world-writable paths like /tmp.
+        path: /var/lib/sp1/circuits
+        type: DirectoryOrCreate
+  volumeMounts:
+    - name: sp1-circuits
+      mountPath: /var/cache/sp1/circuits
   extraEnv:
     NODE_COORDINATOR_RPC: http://coordinator-grpc:50051
     # Set this based on how many GB of normal RAM is available.
@@ -284,7 +288,7 @@ bidder:
           name: cluster-secrets
           key: PRIVATE_KEY
     BIDDER_THROUGHPUT_MGAS: 1
-    BIDDER_CPU_WORKER_MAX_WEIGHTS: "96"
+    BIDDER_CPU_WORKER_MAX_WEIGHTS: "48"
     BIDDER_BID_AMOUNT: 1
   image:
     tag: "base-v2.9.1"

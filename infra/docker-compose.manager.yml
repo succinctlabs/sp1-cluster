@@ -105,16 +105,6 @@ services:
     depends_on:
       - api
 
-  # Docker creates the circuit-cache volume owned by root. The worker runs as UID
-  # 1001, so give it the volume first.
-  circuit-cache-init:
-    image: ghcr.io/succinctlabs/sp1-cluster:base-latest
-    logging: *default-logging
-    user: "0:0"
-    entrypoint: ["/bin/sh", "-c", "chown -R 1001:1001 /var/cache/sp1/circuits"]
-    volumes:
-      - circuit-cache:/var/cache/sp1/circuits
-
   # CPU Node (local to management node)
   cpu-node:
     image: ghcr.io/succinctlabs/sp1-cluster:base-latest
@@ -122,7 +112,7 @@ services:
     environment:
       - NODE_COORDINATOR_RPC=http://coordinator:50051
       # Must be <= container memory in GB (see deploy.resources.limits.memory below).
-      - WORKER_MAX_WEIGHT_OVERRIDE=96
+      - WORKER_MAX_WEIGHT_OVERRIDE=48
       - NODE_ARTIFACT_STORE=redis
       - NODE_REDIS_NODES=redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/0
       - CLUSTER_ACCESS_TOKEN=${CLUSTER_ACCESS_TOKEN:?set CLUSTER_ACCESS_TOKEN}
@@ -137,29 +127,23 @@ services:
       - RUST_LOG=debug,tower=info,h2=info
       - OTLP_ENDPOINT=http://alloy:4317
       - PROOF_DURATIONS_CSV=/data/proof_durations.csv
-      - SP1_GROTH16_CIRCUIT_PATH=/var/cache/sp1/circuits/groth16
-      - SP1_PLONK_CIRCUIT_PATH=/var/cache/sp1/circuits/plonk
     volumes:
-      - circuit-cache:/var/cache/sp1/circuits
       - ./data:/data
     command: ["/bin/sh", "-c", "/node"]
-    shm_size: 96G
+    shm_size: 48G
     deploy:
       resources:
         limits:
-          memory: 96G
+          memory: 48G
         reservations:
-          memory: 96G
+          memory: 48G
 
     depends_on:
       coordinator:
         condition: service_started
       redis:
         condition: service_started
-      circuit-cache-init:
-        condition: service_completed_successfully
 
 volumes:
   redis_data:
   postgresql_data:
-  circuit-cache:

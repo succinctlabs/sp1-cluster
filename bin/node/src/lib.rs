@@ -8,8 +8,10 @@ use heartbeat::{send_beat, HeartbeatHandle};
 use dashmap::DashMap;
 use sp1_cluster_artifact::ArtifactClient;
 use sp1_cluster_common::proto::{
-    self, server_message, CloseRequest, CompleteTaskRequest, FailTaskRequest, TaskData, WorkerType,
+    self, server_message, CloseRequest, CompleteTaskRequest, FailTaskRequest, TaskData, TaskType,
+    WorkerType,
 };
+use sp1_cluster_common::util::worker_type_from_task_type;
 use sp1_cluster_worker::client::WorkerServiceClient;
 use sp1_cluster_worker::config::cluster_worker_config;
 use sp1_cluster_worker::metrics::WorkerMetrics;
@@ -38,8 +40,13 @@ pub async fn run(
         tokio::spawn(gather_memory_metrics(metrics, token.clone()));
     }
 
-    if node_config.worker_type != WorkerType::Gpu {
-        download_artifacts_for_cpu_workers().await?;
+    let wraps_run_on = worker_type_from_task_type(TaskType::PlonkWrap);
+    if fetches_circuits_at_startup(
+        node_config.worker_type,
+        wraps_run_on,
+        node_config.prefetch_circuits,
+    ) {
+        download_circuit_artifacts().await?;
     }
 
     // Connect to server only after artifacts are ready.
@@ -66,7 +73,23 @@ pub async fn run(
     Ok(())
 }
 
-async fn download_artifacts_for_cpu_workers() -> eyre::Result<()> {
+// Only Groth16 and PLONK wraps read circuit artifacts. Downloading at startup
+// fails the worker rather than a proof. GPU workers skip startup download by
+// default because short-lived hosts may never run a wrap.
+fn fetches_circuits_at_startup(
+    worker_type: WorkerType,
+    wraps_run_on: WorkerType,
+    prefetch: bool,
+) -> bool {
+    match worker_type {
+        WorkerType::All => true,
+        WorkerType::Gpu => prefetch,
+        WorkerType::Cpu => wraps_run_on == WorkerType::Cpu,
+        _ => false,
+    }
+}
+
+async fn download_circuit_artifacts() -> eyre::Result<()> {
     let start_time = std::time::Instant::now();
     tracing::info!("Downloading circuit artifacts before connecting to server");
 
@@ -732,6 +755,15 @@ async fn run_worker_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_circuit_fetch_by_worker_type() {
+        use WorkerType::{All, Cpu, Gpu};
+        assert!(fetches_circuits_at_startup(All, Gpu, false));
+        assert!(!fetches_circuits_at_startup(Gpu, Gpu, false));
+        assert!(!fetches_circuits_at_startup(Cpu, Gpu, false));
+        assert!(fetches_circuits_at_startup(Cpu, Cpu, false));
+    }
 
     fn key() -> (String, String) {
         ("p1".to_string(), "t1".to_string())

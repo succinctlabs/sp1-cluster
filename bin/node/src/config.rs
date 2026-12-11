@@ -27,6 +27,7 @@ pub struct NodeConfig {
     /// Where this worker runs, as an opaque label the coordinator groups
     /// workers by. `None` when the environment does not identify one.
     pub location: Option<String>,
+    pub prefetch_circuits: bool,
 }
 
 impl Default for NodeConfig {
@@ -40,6 +41,7 @@ impl Default for NodeConfig {
             task_timeout: DEFAULT_TASK_TIMEOUT,
             drain_timeout: DEFAULT_DRAIN_TIMEOUT,
             location: None,
+            prefetch_circuits: false,
         }
     }
 }
@@ -78,6 +80,7 @@ impl NodeConfig {
             task_timeout: DEFAULT_TASK_TIMEOUT,
             drain_timeout: DEFAULT_DRAIN_TIMEOUT,
             location,
+            prefetch_circuits: std::env::var("NODE_PREFETCH_CIRCUITS").is_ok_and(|v| v == "true"),
         }
     }
 }

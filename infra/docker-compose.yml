@@ -74,7 +74,7 @@ services:
     image: ghcr.io/succinctlabs/sp1-cluster:base-v2.9.1
     logging: *default-logging
     user: "0:0"
-    entrypoint: ["/bin/sh", "-c", "chown -R 1001:1001 /var/cache/sp1/circuits"]
+    entrypoint: ["/bin/sh", "-c", "chown 1001:1001 /var/cache/sp1/circuits"]
     volumes:
       - circuit-cache:/var/cache/sp1/circuits
 
@@ -89,31 +89,25 @@ services:
       # overstates what the worker owns, so the auto-derived budget over-admits tasks —
       # pin it explicitly. Never above deploy.resources.limits.memory below; set lower
       # when CPU cores are the binding resource.
-      - WORKER_MAX_WEIGHT_OVERRIDE=96
+      - WORKER_MAX_WEIGHT_OVERRIDE=48
       - NODE_ARTIFACT_STORE=redis
       - NODE_REDIS_NODES=redis://:redispassword@redis:6379/0
       - WORKER_TYPE=CPU
-      - SP1_GROTH16_CIRCUIT_PATH=/var/cache/sp1/circuits/groth16
-      - SP1_PLONK_CIRCUIT_PATH=/var/cache/sp1/circuits/plonk
-    volumes:
-      - circuit-cache:/var/cache/sp1/circuits
     command: ["/bin/sh", "-c", "/node"]
-    shm_size: 96G
+    shm_size: 48G
     deploy:
       resources:
         limits:
           cpus: "8"
-          memory: 96G
+          memory: 48G
         reservations:
           cpus: "4"
-          memory: 96G
+          memory: 48G
     depends_on:
       coordinator:
         condition: service_started
       redis:
         condition: service_started
-      circuit-cache-init:
-        condition: service_completed_successfully
 
   # CPU Node
   mixed:
@@ -159,6 +153,8 @@ services:
       - NODE_ARTIFACT_STORE=redis
       - NODE_REDIS_NODES=redis://:redispassword@redis:6379/0
       - WORKER_TYPE=GPU
+    volumes:
+      - circuit-cache:/var/cache/sp1/circuits
     deploy:
       resources:
         limits:
@@ -168,9 +164,14 @@ services:
           cpus: "32"
           memory: 24G
     depends_on:
-      - coordinator
-      - redis
-      - cpu-node
+      coordinator:
+        condition: service_started
+      redis:
+        condition: service_started
+      cpu-node:
+        condition: service_started
+      circuit-cache-init:
+        condition: service_completed_successfully
     # GPU support - uncomment if you have NVIDIA GPU support configured with docker
     runtime: nvidia
 
@@ -275,8 +276,8 @@ services:
       - BIDDER_SP1_PRIVATE_KEY=${SP1_PRIVATE_KEY}
       # Sustained cluster proving rate in MGas/s (roughly 1-5 per GPU; err low).
       - BIDDER_THROUGHPUT_MGAS=1
-      # Per-node CPU-worker RAM in GB, comma-separated (e.g. "96,96" for two nodes).
-      - BIDDER_CPU_WORKER_MAX_WEIGHTS=96
+      # Per-node CPU-worker RAM in GB, comma-separated (e.g. "48,48" for two nodes).
+      - BIDDER_CPU_WORKER_MAX_WEIGHTS=48
       # Static bid in wei/PGU. Safety-net when the USD bid falls back (cache missing
       # or stale), or the unconditional bid if you opt out of the USD bid below.
       - BIDDER_BID_AMOUNT=500000000
