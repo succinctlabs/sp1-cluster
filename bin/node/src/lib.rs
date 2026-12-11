@@ -73,11 +73,9 @@ pub async fn run(
     Ok(())
 }
 
-// Only Groth16 and PLONK wrap tasks read the circuit artifacts. Downloading them at
-// startup means a failed download stops the worker, not a proof.
-// GPU workers download on their first wrap by default. A short-lived GPU host may
-// never run a wrap, so a startup download would only delay it.
-// NODE_PREFETCH_CIRCUITS=true makes GPU workers download at startup too.
+// Only Groth16 and PLONK wraps read circuit artifacts. Downloading at startup
+// fails the worker rather than a proof. GPU workers skip startup download by
+// default because short-lived hosts may never run a wrap.
 fn fetches_circuits_at_startup(
     worker_type: WorkerType,
     wraps_run_on: WorkerType,

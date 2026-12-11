@@ -135,9 +135,8 @@ COPY --from=build /fulfiller /fulfiller
 COPY --from=build /network-gateway /network-gateway
 COPY --from=build /node /node
 
-# Circuit artifact cache. Only Groth16 and PLONK wrap tasks read it.
-# Workers from this image never run those tasks. CPU workers run them only in
-# SP1_CLUSTER_CPU_ONLY builds.
+# Circuit artifact cache. Only Groth16 and PLONK wrap tasks read it, which CPU
+# workers run only in SP1_CLUSTER_CPU_ONLY builds.
 ENV SP1_GROTH16_CIRCUIT_PATH=/var/cache/sp1/circuits/groth16 \
     SP1_PLONK_CIRCUIT_PATH=/var/cache/sp1/circuits/plonk
 RUN mkdir -p "$SP1_GROTH16_CIRCUIT_PATH" "$SP1_PLONK_CIRCUIT_PATH" && \

@@ -79,8 +79,7 @@ cpu-node:
 gpu-node:
   enabled: true
   replicaCount: 2
-  # The hostPath directory belongs to root, but the worker runs as UID 1001.
-  # This init container gives the directory to UID 1001 before the worker starts.
+  # hostPath directories belong to root, while the worker runs as UID 1001.
   initContainers:
     - name: circuit-cache-owner
       # Use the same tag as image.tag below, so a new host downloads only one image.
@@ -91,12 +90,11 @@ gpu-node:
       volumeMounts:
         - name: sp1-circuits
           mountPath: /var/cache/sp1/circuits
-  # Store the circuit artifacts on the host, so a restarted pod doesn't download them again.
+  # Keep circuit artifacts on the host so pod restarts skip re-downloading.
   volumes:
     - name: sp1-circuits
       hostPath:
-        # All GPU pods on one machine share this directory. Don't put it in a
-        # directory that any user can write to, such as /tmp.
+        # Shared by all GPU pods on the host. Avoid world-writable paths like /tmp.
         path: /var/lib/sp1/circuits
         type: DirectoryOrCreate
   volumeMounts:
