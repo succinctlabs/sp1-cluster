@@ -4,6 +4,15 @@ use std::{future::Future, io, net::IpAddr, time::Duration};
 use backoff::{backoff::Backoff, Notify};
 use tonic::{Code, Status};
 
+use crate::proto::{TaskType, WorkerType};
+
+pub fn worker_type_from_task_type(task_type: TaskType) -> WorkerType {
+    match WorkerType::from_task_type(task_type) {
+        WorkerType::Gpu if option_env!("SP1_CLUSTER_CPU_ONLY").is_some() => WorkerType::Cpu,
+        worker_type => worker_type,
+    }
+}
+
 /// Convert a gRPC status to a backoff error.
 pub fn status_to_backoff_error(e: Status) -> backoff::Error<Status> {
     tracing::warn!("Handling backoff error {:?}", e);

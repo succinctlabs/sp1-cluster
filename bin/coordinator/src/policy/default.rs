@@ -6,12 +6,13 @@ use std::{
 };
 
 use sp1_cluster_common::proto::{CreateProofRequest, TaskStatus, TaskType, WorkerType};
+use sp1_cluster_common::util::worker_type_from_task_type;
 use tokio::sync::OwnedRwLockWriteGuard;
 use tonic::Status;
 
 use crate::{
-    estimate_duration, is_final, track_latency, util::worker_type_from_task_type, Coordinator,
-    CoordinatorState, GpuAttempt, Proof, Task, Worker,
+    estimate_duration, is_final, track_latency, Coordinator, CoordinatorState, GpuAttempt, Proof,
+    Task, Worker,
 };
 
 use super::{AssignmentPolicy, TaskMetadata};

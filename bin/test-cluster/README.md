@@ -55,7 +55,7 @@ Use `RUST_LOG=info,sp1=debug` to show debug logs from all SP1 crates. Add
 
 Suite logs: `target/test-cluster-logs/<scenario>.log` (relative to the working
 directory). Requirements: docker (testcontainers), network access on first run
-(circuit artifacts for CPU workers, container images).
+(circuit artifacts, container images).
 
 ## Scenarios
 
