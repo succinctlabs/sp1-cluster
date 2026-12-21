@@ -68,7 +68,7 @@ cpu-node:
       cpu: 8
       memory: 48Gi
   image:
-    tag: "base-v2.9.1"
+    tag: "base-v2.10.0"
   imagePullSecrets:
     - name: ghcr-secret
   # Recommended to place on a non-GPU machine with a powerful CPU.
@@ -83,7 +83,7 @@ gpu-node:
   initContainers:
     - name: circuit-cache-owner
       # Use the same tag as image.tag below, so a new host downloads only one image.
-      image: ghcr.io/succinctlabs/sp1-cluster:node-gpu-v2.9.1
+      image: ghcr.io/succinctlabs/sp1-cluster:node-gpu-v2.10.0
       securityContext:
         runAsUser: 0
       command: ["/bin/sh", "-c", "chown 1001:1001 /var/cache/sp1/circuits"]
@@ -127,7 +127,7 @@ gpu-node:
       # cpu: 32.0
       # memory: 24Gi
   image:
-    tag: "node-gpu-v2.9.1"
+    tag: "node-gpu-v2.10.0"
   imagePullSecrets:
     - name: ghcr-secret
 
@@ -150,7 +150,7 @@ api:
     CLUSTER_AUTH_REQUIRED: "true"
   replicaCount: 1
   image:
-    tag: "base-v2.9.1"
+    tag: "base-v2.10.0"
   imagePullSecrets:
     - name: ghcr-secret
   # Recommended to place on a non-worker machine.
@@ -171,7 +171,7 @@ coordinator:
           key: CLUSTER_ACCESS_TOKEN
     CLUSTER_AUTH_REQUIRED: "true"
   image:
-    tag: "base-v2.9.1"
+    tag: "base-v2.10.0"
   imagePullSecrets:
     - name: ghcr-secret
   # Recommended to place on a non-worker machine.
@@ -228,7 +228,7 @@ fulfiller:
           name: cluster-secrets
           key: PRIVATE_KEY
   image:
-    tag: "base-v2.9.1"
+    tag: "base-v2.10.0"
   imagePullSecrets:
     - name: ghcr-secret
   # Recommended to place on a non-worker machine.
@@ -266,7 +266,7 @@ network-gateway:
     # GATEWAY_AUTH_MODE: verify
     # GATEWAY_AUTH_ALLOWLIST: 0xabc...,0xdef...
   image:
-    tag: "base-v2.9.1"
+    tag: "base-v2.10.0"
   imagePullSecrets:
     - name: ghcr-secret
   # nodeSelector: {}
@@ -291,7 +291,7 @@ bidder:
     BIDDER_CPU_WORKER_MAX_WEIGHTS: "48"
     BIDDER_BID_AMOUNT: 1
   image:
-    tag: "base-v2.9.1"
+    tag: "base-v2.10.0"
   imagePullSecrets:
     - name: ghcr-secret
   # Recommended to place on a non-worker machine.
