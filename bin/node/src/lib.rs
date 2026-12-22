@@ -1,5 +1,7 @@
 pub mod config;
 mod heartbeat;
+#[cfg(test)]
+mod shutdown_tests;
 mod signals;
 
 use config::NodeConfig;
@@ -19,8 +21,7 @@ use sp1_cluster_worker::SP1ClusterWorker;
 use sp1_prover::worker::{TaskMetadata, WorkerClient};
 use sp1_prover::SP1ProverComponents;
 use sp1_sdk::install::try_install_circuit_artifacts;
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
@@ -50,14 +51,17 @@ pub async fn run(
     }
 
     // Connect to server only after artifacts are ready.
-    let worker_client = WorkerServiceClient::new(
+    let connect = WorkerServiceClient::new(
         node_config.coordinator_rpc.clone(),
         node_config.worker_id.clone(),
         node_config.worker_type,
         node_config.location.clone(),
         node_config.cluster_access_token.clone(),
-    )
-    .await?;
+    );
+    let Some(client) = token.run_until_cancelled(connect).await else {
+        return Ok(());
+    };
+    let worker_client = client?;
 
     match node_config.worker_type {
         #[cfg(not(feature = "gpu"))]
@@ -201,15 +205,20 @@ pub async fn run_gpu_worker(
     .unwrap()
 }
 
+#[derive(Default)]
+struct Attempt {
+    aborted_at: OnceLock<Instant>,
+    watchdog_took_report: AtomicBool,
+    cancelled: CancellationToken,
+}
+
 pub(crate) struct ActiveTask {
     pub data: TaskData,
     pub started_at: Instant,
     pub work: AbortHandle,
-    /// Outlives cancellation of `work`, so a task that finished can still report it.
-    pub reporter: JoinHandle<()>,
-    /// Stamped by the sweep's abort; tells the reporter to fail the task, and
-    /// anchors the escalation grace so a late sweep can't shorten it.
-    pub aborted_at: Arc<OnceLock<Instant>>,
+    // Heartbeats must include the task while the watchdog owns the report (`None`).
+    pub reporter: Option<JoinHandle<()>>,
+    attempt: Arc<Attempt>,
 }
 
 /// Drops the task's entry unless a redelivery already replaced it. A cancelled task
@@ -231,6 +240,29 @@ pub(crate) enum Report {
     /// The work was aborted before it finished, so its fate is decided elsewhere.
     /// Anything said here would race that decision.
     Nothing,
+}
+
+fn owned_report(
+    tasks: &DashMap<(String, String), ActiveTask>,
+    key: &(String, String),
+    work_id: tokio::task::Id,
+    attempt: &Attempt,
+    result: Result<(proto::TaskStatus, Option<TaskMetadata>), JoinError>,
+) -> Report {
+    let report = report_for(key, result, attempt.aborted_at.get().is_some());
+    // A concurrent sweep may still be taking ownership of the report.
+    let current = tasks.get(key);
+    match report {
+        Report::Fail { .. }
+            if !current.is_some_and(|t| t.work.id() == work_id && t.reporter.is_some()) =>
+        {
+            Report::Nothing
+        }
+        Report::Complete(_) if attempt.watchdog_took_report.load(Ordering::Acquire) => {
+            Report::Nothing
+        }
+        _ => report,
+    }
 }
 
 pub(crate) fn report_for(
@@ -271,7 +303,6 @@ enum TimeoutAction {
     Abort,
     /// The work ignored its abort — it never reached a yield point — so the
     /// reporter is stuck on it and the sweep must report the failure itself.
-    /// The reporter's eventual duplicate is rejected by the coordinator.
     Report,
 }
 
@@ -279,7 +310,7 @@ fn timeout_action(active: &ActiveTask, timeout: Duration, grace: Duration) -> Ti
     if active.work.is_finished() || active.started_at.elapsed() <= timeout {
         return TimeoutAction::Leave;
     }
-    match active.aborted_at.get() {
+    match active.attempt.aborted_at.get() {
         Some(aborted_at) if aborted_at.elapsed() > grace => TimeoutAction::Report,
         _ => TimeoutAction::Abort,
     }
@@ -289,57 +320,103 @@ fn timeout_action(active: &ActiveTask, timeout: Duration, grace: Duration) -> Ti
 /// point, short enough that a truly wedged proof requeues promptly.
 const ABORT_GRACE: Duration = Duration::from_secs(10);
 
-/// Reports wedged tasks off the main loop: the RPCs retry for minutes, and
-/// heartbeats would keep a frozen loop looking alive. Every batch awaits the
-/// shared close before failing, so a freed slot can't win a retry back while
-/// the wedged work still burns; tracked in `reporters_in_flight` so the drain
-/// waits.
-fn spawn_wedged_report(
-    worker_client: &WorkerServiceClient,
-    reporters_in_flight: &Arc<AtomicUsize>,
-    close_acked: &Arc<tokio::sync::OnceCell<()>>,
-    worker_id: &str,
-    wedged: Vec<(String, String)>,
-) {
-    reporters_in_flight.fetch_add(1, Ordering::SeqCst);
-    let in_flight = reporters_in_flight.clone();
-    let worker_client = worker_client.clone();
-    let close_acked = close_acked.clone();
-    let worker_id = worker_id.to_string();
-    tokio::spawn(async move {
-        let _tracked = sp1_cluster_worker::utils::DeferGuard::new(in_flight, |c| {
-            c.fetch_sub(1, Ordering::SeqCst);
-        });
-        let acked = close_acked
-            .get_or_try_init(|| async {
-                worker_client
-                    .close(CloseRequest {
-                        worker_id: worker_id.clone(),
-                    })
-                    .await
-            })
-            .await;
-        if let Err(e) = acked {
-            // Report anyway: a stalled proof outranks a bounced assignment.
-            tracing::error!(
-                "Failed to close worker before failing wedged tasks: {:?}",
-                e
-            );
-        }
-        for (proof_id, task_id) in wedged {
-            if let Err(e) = worker_client
-                .fail_task(FailTaskRequest {
-                    worker_id: worker_id.clone(),
-                    proof_id,
-                    task_id,
-                    retryable: true,
-                })
-                .await
-            {
-                tracing::error!("Failed to update task status: {:?}", e);
+struct PendingFailure {
+    key: (String, String),
+    work_id: tokio::task::Id,
+}
+
+fn sweep_tasks(
+    tasks: &DashMap<(String, String), ActiveTask>,
+    timeout: Duration,
+) -> (Vec<(PendingFailure, JoinHandle<()>)>, Vec<PendingFailure>) {
+    let mut panicked = Vec::new();
+    let mut wedged = Vec::new();
+    for mut entry in tasks.iter_mut() {
+        let Some(reporter) = &entry.reporter else {
+            continue;
+        };
+        let finished = reporter.is_finished();
+        if !finished {
+            match timeout_action(&entry, timeout, ABORT_GRACE) {
+                TimeoutAction::Leave => continue,
+                TimeoutAction::Abort => {
+                    tracing::error!("Task {:?} timed out after {:?}", entry.key(), timeout);
+                    entry.attempt.aborted_at.get_or_init(Instant::now);
+                    entry.work.abort();
+                    continue;
+                }
+                TimeoutAction::Report => {}
             }
         }
-    });
+        let failure = PendingFailure {
+            key: entry.key().clone(),
+            work_id: entry.work.id(),
+        };
+        entry
+            .attempt
+            .watchdog_took_report
+            .store(true, Ordering::Release);
+        let reporter = entry.reporter.take().expect("reporter checked above");
+        if finished {
+            panicked.push((failure, reporter));
+        } else {
+            tracing::error!(
+                "Task {:?} ignored its abort for {:?}; reporting failure directly",
+                failure.key,
+                ABORT_GRACE
+            );
+            reporter.abort();
+            entry.work.abort();
+            wedged.push(failure);
+        }
+    }
+    (panicked, wedged)
+}
+
+async fn report_failures<F: std::future::Future<Output = ()>>(
+    tasks: &DashMap<(String, String), ActiveTask>,
+    failures: Vec<PendingFailure>,
+    mut fail: impl FnMut((String, String)) -> F,
+) {
+    for failure in failures {
+        let Some(cancelled) = tasks.get(&failure.key).and_then(|task| {
+            (task.work.id() == failure.work_id && task.reporter.is_none())
+                .then(|| task.attempt.cancelled.clone())
+        }) else {
+            continue;
+        };
+        cancelled
+            .run_until_cancelled(fail(failure.key.clone()))
+            .await;
+        drop_if_current(tasks, &failure.key, failure.work_id);
+    }
+}
+
+async fn report_watchdog_failures(
+    worker_client: WorkerServiceClient,
+    tasks: Arc<DashMap<(String, String), ActiveTask>>,
+    failures: Vec<PendingFailure>,
+    wait_for_close: Option<CancellationToken>,
+) {
+    let retryable = wait_for_close.is_some();
+    if let Some(closed) = wait_for_close {
+        // Don't let the coordinator assign a retry back to the wedged worker.
+        closed.cancelled().await;
+    }
+    report_failures(&tasks, failures, |(proof_id, task_id)| async {
+        if let Err(e) = worker_client
+            .fail_task(FailTaskRequest {
+                worker_id: worker_client.worker_id.clone(),
+                proof_id,
+                task_id,
+                retryable,
+            })
+            .await
+        {
+            tracing::error!("Failed to update task status: {:?}", e);
+        }
+    })
+    .await;
 }
 
 async fn run_worker_inner(
@@ -348,33 +425,62 @@ async fn run_worker_inner(
     worker_client: WorkerServiceClient,
     worker: Arc<SP1ClusterWorker<impl WorkerClient, impl ArtifactClient, impl SP1ProverComponents>>,
 ) -> eyre::Result<()> {
-    let tasks: Arc<DashMap<(String, String), ActiveTask>> = Arc::new(DashMap::new());
+    let Some(channel) = open_until_cancelled(&worker_client, &token).await else {
+        return Ok(());
+    };
+    run_worker_loop(
+        node_config,
+        token,
+        worker_client,
+        channel,
+        Arc::new(DashMap::new()),
+        move |task| {
+            let worker = worker.clone();
+            tokio::spawn(async move { worker.run_task(&task).await })
+        },
+    )
+    .await
+}
+
+async fn open_until_cancelled(
+    client: &WorkerServiceClient,
+    token: &CancellationToken,
+) -> Option<tokio::sync::mpsc::UnboundedReceiver<proto::ServerMessage>> {
+    token
+        .run_until_cancelled(async {
+            loop {
+                match client.open().await {
+                    Ok(channel) => return channel,
+                    Err(e) => {
+                        tracing::warn!("Failed to open coordinator channel, retrying: {e}");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            }
+        })
+        .await
+}
+
+async fn run_worker_loop(
+    node_config: NodeConfig,
+    token: CancellationToken,
+    worker_client: WorkerServiceClient,
+    mut channel: tokio::sync::mpsc::UnboundedReceiver<proto::ServerMessage>,
+    tasks: Arc<DashMap<(String, String), ActiveTask>>,
+    spawn_work: impl Fn(proto::WorkerTask) -> JoinHandle<(proto::TaskStatus, Option<TaskMetadata>)>
+        + Send
+        + 'static,
+) -> eyre::Result<()> {
     // A cancelled task is dropped from `tasks` immediately so a redelivery under the same
     // key is accepted, but its reporter may still be mid-RPC. Draining on `tasks` alone
     // would exit under it and lose the completion.
     let reporters_in_flight = Arc::new(AtomicUsize::new(0));
-    // Set once the coordinator acknowledged our close. Wedged batches await it
-    // before fail_task, so a requeued task can't be assigned back here.
-    let close_acked: Arc<tokio::sync::OnceCell<()>> = Arc::new(tokio::sync::OnceCell::new());
-
+    let reporters_drained = Arc::new(tokio::sync::Notify::new());
     // Beats stop when this future ends (return or harness kill).
     let heartbeat = HeartbeatHandle::spawn(node_config.clone(), tasks.clone(), token.clone())?;
 
     let main_handle = tokio::spawn({
         let beats = heartbeat.clock();
-        // `open()` is single-attempt; retry here so a worker booting before
-        // the coordinator is reachable waits instead of crash-looping.
-        let mut channel = loop {
-            match worker_client.open().await {
-                Ok(channel) => break channel,
-                Err(e) => {
-                    tracing::warn!("Failed to open coordinator channel, retrying: {}", e);
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-            }
-        };
-        let tasks = tasks.clone();
-        let token = token.clone();
         async move {
             let mut last_heartbeat = Instant::now();
             // A reconnect can "succeed" yet carry no message, and the dedicated
@@ -396,26 +502,83 @@ async fn run_worker_inner(
             let mut watchdog_ticker = tokio::time::interval(WATCHDOG_PERIOD);
             watchdog_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut last_tick = Instant::now();
-            let mut closed = false;
             let mut drain_started_at: Option<Instant> = None;
             let mut last_drain_log_count: Option<usize> = None;
-            let tasks = tasks.clone();
+            let mut watchdog_reports = tokio::task::JoinSet::new();
+            let mut fallback = tokio::task::JoinSet::new();
+            let close_done = CancellationToken::new();
+            let close = async {
+                if let Err(e) = worker_client
+                    .close(CloseRequest {
+                        worker_id: node_config.worker_id.clone(),
+                    })
+                    .await
+                {
+                    tracing::error!("Failed to close worker: {e:?}");
+                }
+                close_done.cancel();
+            };
+            tokio::pin!(close);
+            let client = &worker_client;
+            let open = |delay| async move {
+                if delay {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                client.open().await
+            };
+            let mut reconnect = None;
             loop {
+                let closed = drain_started_at.is_some();
+                let mut remaining = node_config.drain_timeout;
+                if let Some(started) = drain_started_at {
+                    reconnect = None;
+                    remaining = remaining.saturating_sub(started.elapsed());
+                    if tasks.is_empty()
+                        && reporters_in_flight.load(Ordering::SeqCst) == 0
+                        && watchdog_reports.is_empty()
+                    {
+                        // With no reports pending, shutdown need not wait for Close retries.
+                        let grace = Duration::from_secs(3)
+                            .saturating_sub(started.elapsed())
+                            .min(remaining);
+                        if !close_done.is_cancelled()
+                            && tokio::time::timeout(grace, &mut close).await.is_err()
+                        {
+                            tracing::warn!("Coordinator did not acknowledge Close before shutdown");
+                        }
+                        break;
+                    }
+                    if remaining.is_zero() {
+                        let stuck: Vec<_> = tasks.iter().map(|e| e.key().clone()).collect();
+                        tracing::warn!(
+                            ?stuck,
+                            "Drain timeout ({:?}) exceeded; forcing exit",
+                            node_config.drain_timeout
+                        );
+                        break;
+                    }
+                }
                 tokio::select! {
-                    // Biased so a loop waking from a long stall drains buffered
-                    // messages before any watchdog reads their timestamps and
-                    // misreads the stall as a dead channel. Load-bearing: with
-                    // random polling, a woken loop can reconnect on stale
-                    // `last_heartbeat` and discard messages it has not read.
-                    //
-                    // Accepted cost: while the channel is closed, `recv` is
-                    // ready instantly with `None` every iteration, so the
-                    // watchdog arm starves for the length of a coordinator
-                    // outage. Benign — everything it checks either reports to
-                    // the unreachable coordinator or tolerates a bounded delay,
-                    // and the stall guard skips one silence check at recovery.
+                    // Buffered messages must precede silence checks after a runtime stall.
                     biased;
-                    msg = channel.recv() => {
+                    _ = token.cancelled(), if !closed => {
+                        drain_started_at = Some(Instant::now());
+                        tracing::info!("Shutdown requested, draining {} task(s)", tasks.len());
+                    }
+                    _ = tokio::time::sleep(remaining), if closed => continue,
+                    _ = &mut close, if closed && !close_done.is_cancelled() => {}
+                    _ = reporters_drained.notified(), if closed => {}
+                    Some(result) = watchdog_reports.join_next(), if !watchdog_reports.is_empty() => {
+                        if let Err(e) = result {
+                            tracing::error!("Watchdog report failed: {e}");
+                        }
+                    }
+                    Some(result) = fallback.join_next(), if !fallback.is_empty() => {
+                        if let Err(e) = result {
+                            tracing::error!("Fallback heartbeat failed: {e}");
+                        }
+                    }
+                    msg = channel.recv(), if reconnect.is_none() && !(closed && channel.is_closed() && channel.is_empty()) => {
                         match msg {
                             Some(server_msg) => {
                                 last_progress = Instant::now();
@@ -427,60 +590,55 @@ async fn run_worker_inner(
                                         tracing::warn!("Worker is closed, ignoring task {}", task.task_id);
                                         continue;
                                     }
-                                    if tasks.contains_key(&(data.proof_id.clone(), task.task_id.clone())) {
+                                    let key = (data.proof_id.clone(), task.task_id.clone());
+                                    // Hold the entry lock until the reporter can see its own assignment.
+                                    let dashmap::mapref::entry::Entry::Vacant(slot) = tasks.entry(key.clone()) else {
                                         tracing::info!("Already working on task {}", task.task_id);
                                         continue;
-                                    }
+                                    };
 
                                     let task_type = data.task_type();
-                                    let proof_id = data.proof_id.clone();
-                                    let key = (proof_id, task.task_id.clone());
-                                    let work = tokio::spawn({
-                                        let worker = worker.clone();
-                                        let task = task.clone();
-                                        async move { worker.run_task(&task).await }
-                                    });
+                                    let work = spawn_work(task.clone());
                                     let work_abort = work.abort_handle();
-                                    let aborted_at = Arc::new(OnceLock::new());
+                                    let attempt = Arc::<Attempt>::default();
                                     reporters_in_flight.fetch_add(1, Ordering::SeqCst);
                                     let reporter = tokio::spawn({
-                                        let in_flight = reporters_in_flight.clone();
-                                        let aborted_at = aborted_at.clone();
-                                        let task = task.clone();
-                                        let data = data.clone();
+                                        let tracked = sp1_cluster_worker::utils::DeferGuard::new(
+                                            (reporters_in_flight.clone(), reporters_drained.clone()),
+                                            |(count, drained)| {
+                                                if count.fetch_sub(1, Ordering::SeqCst) == 1 {
+                                                    drained.notify_one();
+                                                }
+                                            },
+                                        );
+                                        let attempt = attempt.clone();
                                         let worker_client = worker_client.clone();
-                                        let key = key.clone();
                                         let worker_id = node_config.worker_id.clone();
                                         let tasks = tasks.clone();
                                         async move {
-                                            let _tracked = sp1_cluster_worker::utils::DeferGuard::new(
-                                                in_flight,
-                                                |c| {
-                                                    c.fetch_sub(1, Ordering::SeqCst);
-                                                },
-                                            );
+                                            let _tracked = tracked;
                                             let work_id = work.id();
                                             let result = work.await;
-                                            let timed_out = aborted_at.get().is_some();
-                                            match report_for(&key, result, timed_out) {
+                                            match owned_report(&tasks, &key, work_id, &attempt, result) {
                                                 Report::Complete(metadata) => {
                                                     let metadata_string = serde_json::to_string(&metadata).unwrap();
                                                     if let Err(e) = worker_client.complete_task(CompleteTaskRequest {
                                                         worker_id,
-                                                        proof_id: data.proof_id.clone(),
-                                                        task_id: task.task_id.clone(),
+                                                        proof_id: key.0.clone(),
+                                                        task_id: key.1.clone(),
                                                         metadata: metadata_string,
                                                     }).await {
                                                         tracing::error!("Failed to complete task: {:?}", e);
                                                     }
                                                 }
                                                 Report::Fail { retryable } => {
-                                                    if let Err(e) = worker_client.fail_task(FailTaskRequest {
+                                                    let fail = worker_client.fail_task(FailTaskRequest {
                                                         worker_id,
-                                                        proof_id: data.proof_id.clone(),
-                                                        task_id: task.task_id.clone(),
+                                                        proof_id: key.0.clone(),
+                                                        task_id: key.1.clone(),
                                                         retryable,
-                                                    }).await {
+                                                    });
+                                                    if let Some(Err(e)) = attempt.cancelled.run_until_cancelled(fail).await {
                                                         tracing::error!("Failed to fail task: {:?}", e);
                                                     }
                                                 }
@@ -495,22 +653,19 @@ async fn run_worker_inner(
                                             );
                                         }
                                     });
-                                    tasks.insert(key, ActiveTask {
-                                        data: task.data.unwrap().clone(),
+                                    slot.insert(ActiveTask {
+                                        data: task.data.unwrap(),
                                         started_at: Instant::now(),
                                         work: work_abort,
-                                        reporter,
-                                        aborted_at,
+                                        reporter: Some(reporter),
+                                        attempt,
                                     });
                                 }
                                 Some(server_message::Message::CancelTask(task)) => {
-                                    if let Some(entry) =
-                                        tasks.get(&(task.proof_id.clone(), task.task_id.clone()))
-                                    {
-                                        tracing::info!("Aborting task {} {}", task.proof_id, task.task_id);
-                                        entry.value().work.abort();
-                                        drop(entry);
-                                        tasks.remove(&(task.proof_id, task.task_id.clone()));
+                                    if let Some((key, active)) = tasks.remove(&(task.proof_id, task.task_id)) {
+                                        tracing::info!("Aborting task {:?}", key);
+                                        active.attempt.cancelled.cancel();
+                                        active.work.abort();
                                     }
                                 }
                                 Some(server_message::Message::ServerHeartbeat(_)) => {
@@ -520,9 +675,11 @@ async fn run_worker_inner(
                                     // The thread has its own connection, which can fail
                                     // while this stream is fine, and a worker that stops
                                     // beating is evicted no matter how alive it is.
-                                    if beats.is_stale() {
+                                    if beats.is_stale() && fallback.is_empty() {
                                         tracing::debug!("dedicated beats stale; beating on the delivery stream");
-                                        send_beat(&worker_client, &tasks).await;
+                                        let client = worker_client.clone();
+                                        let tasks = tasks.clone();
+                                        fallback.spawn(async move { send_beat(&client, &tasks).await });
                                     }
                                 }
                                 None => {}
@@ -530,19 +687,8 @@ async fn run_worker_inner(
                             }
                             None => {
                                 tracing::error!("Server closed connection");
-                                // Try to reconnect with exponential backoff
-                                match worker_client.open().await
-                                {
-                                    Ok(new_channel) => {
-                                        channel = new_channel;
-                                        last_heartbeat = Instant::now(); // Reset heartbeat timer
-                                    }
-                                    Err(e) => {
-                                        tracing::error!("Failed to reconnect: {}", e);
-                                        last_progress = Instant::now();
-                                        tokio::time::sleep(Duration::from_secs(1)).await;
-                                        continue;
-                                    }
+                                if !closed {
+                                    reconnect = Some(Box::pin(open(false)));
                                 }
                             }
                         }
@@ -562,32 +708,13 @@ async fn run_worker_inner(
                             );
                         }
                         last_tick = Instant::now();
-                        // If the worker is closed and there's no tasks, break out of the loop.
-                        if closed && tasks.is_empty() && reporters_in_flight.load(Ordering::SeqCst) == 0 {
-                            tracing::info!("Worker is closed and has no tasks, breaking out of loop");
-                            break;
-                        }
                         if let Some(started) = drain_started_at {
                             let elapsed = started.elapsed();
-                            // Every undelivered outcome has exactly one live reporter;
-                            // map entries are a subset (a cancelled task leaves the map
-                            // while its reporter lives on), so adding them would count
-                            // running tasks twice.
-                            let in_flight = reporters_in_flight.load(Ordering::SeqCst);
-                            if elapsed > node_config.drain_timeout {
-                                let stuck: Vec<_> = tasks.iter().map(|e| e.key().clone()).collect();
-                                tracing::warn!(
-                                    ?stuck,
-                                    "Drain timeout ({:?}) exceeded with {} task(s) still running; forcing exit",
-                                    node_config.drain_timeout,
-                                    in_flight,
-                                );
-                                break;
-                            }
+                            let in_flight = reporters_in_flight.load(Ordering::SeqCst) + watchdog_reports.len();
                             // Log only on count change to avoid spamming every tick.
                             if last_drain_log_count != Some(in_flight) {
                                 tracing::info!(
-                                    "Draining: {} task(s) in flight, {:?} elapsed",
+                                    "Draining: {} reporter(s) in flight, {:?} elapsed",
                                     in_flight,
                                     elapsed
                                 );
@@ -597,7 +724,7 @@ async fn run_worker_inner(
                         // Draining has its own timeout (drain_timeout); don't preempt it.
                         if !closed && !woke_from_stall && last_progress.elapsed() > MAX_CHANNEL_SILENCE {
                             tracing::error!(
-                                "No message from coordinator for {:?} despite successful reconnects; exiting for a clean restart",
+                                "No coordinator stream progress for {:?}; exiting for a clean restart",
                                 last_progress.elapsed()
                             );
                             // Best-effort trace flush; exit(1) would skip the post-loop shutdown.
@@ -608,116 +735,47 @@ async fn run_worker_inner(
                             .await;
                             std::process::exit(1);
                         }
-                        if last_heartbeat.elapsed() > Duration::from_secs(10) {
+                        if !closed && reconnect.is_none() && last_heartbeat.elapsed() > Duration::from_secs(10) {
                             tracing::error!("Heartbeat timed out, reconnecting...");
-                            match worker_client.open().await {
-                                Ok(new_channel) => {
-                                    channel = new_channel;
-                                    last_heartbeat = Instant::now(); // Reset heartbeat timer
-                                }
-                                Err(e) => {
-                                    tracing::error!("Failed to reconnect: {}", e);
-                                    last_progress = Instant::now();
-                                    tokio::time::sleep(Duration::from_secs(1)).await;
-                                    continue;
-                                }
-                            }
+                            reconnect = Some(Box::pin(open(false)));
                         }
-                        // Handle panicked tasks
-                        let mut panicked_tasks = HashSet::new();
-                        let mut timed_out_tasks = HashSet::new();
-                        let mut wedged_tasks = HashSet::new();
-                        for entry in tasks.iter_mut() {
-                            if entry.value().reporter.is_finished() {
-                                panicked_tasks.insert(entry.key().clone());
+                        let (panicked, wedged_reports) = sweep_tasks(&tasks, node_config.task_timeout);
+                        let mut failures = Vec::new();
+                        for (failure, reporter) in panicked {
+                            if let Err(e) = reporter.await {
+                                tracing::error!("Task {:?} panicked: {:?}", failure.key, e);
+                                failures.push(failure);
                             } else {
-                                match timeout_action(entry.value(), node_config.task_timeout, ABORT_GRACE) {
-                                    TimeoutAction::Leave => {}
-                                    TimeoutAction::Abort => {
-                                        timed_out_tasks.insert(entry.key().clone());
-                                    }
-                                    TimeoutAction::Report => {
-                                        wedged_tasks.insert(entry.key().clone());
-                                    }
-                                }
+                                tracing::warn!("Task completed without removing from tasks map? {:?}", failure.key);
+                                drop_if_current(&tasks, &failure.key, failure.work_id);
                             }
                         }
-                        for task_id in panicked_tasks {
-                            let Some((_, task)) = tasks.remove(&task_id) else {
-                                tracing::warn!("Task {:?} was panicked but is not in tasks anymore", task_id);
-                                continue;
-                            };
-                            if let Err(e) = task.reporter.await {
-                                tracing::error!("Task {:?} panicked: {:?}", task_id, e);
-                                if let Err(e) = worker_client.fail_task(FailTaskRequest {
-                                    worker_id: node_config.worker_id.clone(),
-                                    proof_id: task_id.0,
-                                    task_id: task_id.1,
-                                    retryable: false,
-                                }).await {
-                                    tracing::error!("Failed to update task status: {:?}", e);
-                                }
-                            } else {
-                                tracing::warn!("Task completed without removing from tasks map? {:?}", task_id);
-                            }
-                        }
-                        for task_id in timed_out_tasks {
-                            let Some(entry) = tasks.get(&task_id) else {
-                                tracing::warn!("Task {:?} timed out but is not in tasks anymore", task_id);
-                                continue;
-                            };
-                            tracing::error!("Task {:?} timed out after {:?}", task_id, node_config.task_timeout);
-                            // Reporting here would race a completion from work that
-                            // finished after the check. The reporter owns the report,
-                            // and drops the entry once it lands.
-                            let _ = entry.value().aborted_at.set(Instant::now());
-                            entry.value().work.abort();
-                        }
-                        let mut wedged_reports = Vec::new();
-                        for task_id in wedged_tasks {
-                            let Some((_, task)) = tasks.remove(&task_id) else {
-                                continue;
-                            };
-                            tracing::error!(
-                                "Task {:?} ignored its abort for {:?}; reporting failure directly",
-                                task_id,
-                                ABORT_GRACE,
-                            );
-                            task.work.abort();
-                            wedged_reports.push(task_id);
+                        if !failures.is_empty() {
+                            watchdog_reports.spawn(report_watchdog_failures(
+                                worker_client.clone(), tasks.clone(), failures, None,
+                            ));
                         }
                         if !wedged_reports.is_empty() {
                             // Draining ends in a restart — the only thing that
                             // frees wedged work.
-                            closed = true;
                             drain_started_at.get_or_insert_with(Instant::now);
-                            spawn_wedged_report(
-                                &worker_client,
-                                &reporters_in_flight,
-                                &close_acked,
-                                &node_config.worker_id,
-                                wedged_reports,
-                            );
+                            watchdog_reports.spawn(report_watchdog_failures(
+                                worker_client.clone(), tasks.clone(), wedged_reports, Some(close_done.clone()),
+                            ));
                         }
                     }
-                    _ = token.cancelled(), if !closed => {
-                        closed = true;
-                        drain_started_at = Some(Instant::now());
-                        if let Err(e) = worker_client.close(CloseRequest {
-                            worker_id: node_config.worker_id.clone(),
-                        }).await {
-                            tracing::error!("Failed to close worker: {:?}", e);
-                        } else {
-                            let _ = close_acked.set(());
-                        }
-                        if tasks.is_empty() && reporters_in_flight.load(Ordering::SeqCst) == 0 {
-                            tracing::info!("No in-flight tasks; shutting down immediately");
-                            break;
-                        } else {
-                            tracing::info!(
-                                "Shutdown signal received; draining {} in-flight task(s)",
-                                tasks.len()
-                            );
+                    result = async { reconnect.as_mut().expect("reconnecting").await }, if reconnect.is_some() => {
+                        match result {
+                            Ok(new_channel) => {
+                                channel = new_channel;
+                                last_heartbeat = Instant::now();
+                                reconnect = None;
+                            }
+                            Err(e) => {
+                                tracing::error!("Failed to reconnect: {e}");
+                                last_progress = Instant::now();
+                                reconnect = Some(Box::pin(open(true)));
+                            }
                         }
                     }
                 }
@@ -780,8 +838,8 @@ mod tests {
             data: TaskData::default(),
             started_at: Instant::now(),
             work: work.abort_handle(),
-            reporter: tokio::spawn(std::future::ready(())),
-            aborted_at: Arc::new(OnceLock::new()),
+            reporter: Some(tokio::spawn(std::future::ready(()))),
+            attempt: Arc::default(),
         }
     }
 
@@ -930,7 +988,7 @@ mod tests {
         task.started_at = Instant::now()
             .checked_sub(Duration::from_secs(100))
             .unwrap();
-        task.aborted_at.set(Instant::now()).unwrap();
+        task.attempt.aborted_at.set(Instant::now()).unwrap();
 
         assert!(
             matches!(
@@ -950,7 +1008,7 @@ mod tests {
             Option<TaskMetadata>,
         )>());
         let task = active_task(work);
-        task.aborted_at.set(Instant::now()).unwrap();
+        task.attempt.aborted_at.set(Instant::now()).unwrap();
         tokio::time::sleep(Duration::from_millis(2)).await;
 
         assert!(matches!(
@@ -993,8 +1051,8 @@ mod tests {
                 data: TaskData::default(),
                 started_at: Instant::now(),
                 work: work_abort,
-                reporter,
-                aborted_at: Arc::new(OnceLock::new()),
+                reporter: Some(reporter),
+                attempt: Arc::default(),
             },
         );
 
@@ -1046,58 +1104,69 @@ mod tests {
         stale_work.abort();
     }
 
-    /// `CancelTask` must abort the work, never the reporter. Otherwise a finished
-    /// task goes unreported and the coordinator requeues work that is done.
     #[tokio::test]
-    async fn cancelling_after_the_work_finished_still_reports_it() {
-        let tasks: DashMap<(String, String), ActiveTask> = DashMap::new();
-        let key = key();
-        let (reported_tx, reported_rx) = tokio::sync::oneshot::channel();
-        let (ran_tx, ran_rx) = tokio::sync::oneshot::channel();
-
-        let work = tokio::spawn(async move {
-            ran_tx.send(()).unwrap();
-            (
+    async fn cancelled_attempt_can_complete_but_cannot_fail_its_successor() {
+        let tasks = DashMap::new();
+        let stale = active_task(tokio::spawn(std::future::pending()));
+        let id = stale.work.id();
+        stale.attempt.cancelled.cancel();
+        tasks.insert(key(), active_task(tokio::spawn(std::future::pending())));
+        let report = |status, metadata| {
+            owned_report(&tasks, &key(), id, &stale.attempt, Ok((status, metadata)))
+        };
+        assert!(matches!(
+            report(proto::TaskStatus::FailedFatal, None),
+            Report::Nothing
+        ));
+        stale.attempt.aborted_at.set(Instant::now()).unwrap();
+        assert!(matches!(
+            report(
                 proto::TaskStatus::Succeeded,
-                Some(TaskMetadata { gpu_ms: Some(1) }),
-            )
-        });
-        let work_abort = work.abort_handle();
-        let reporter = tokio::spawn({
-            let key = key.clone();
-            async move {
-                let reported = matches!(report_for(&key, work.await, false), Report::Complete(_));
-                // Stands in for the complete_task RPC: the reporter must survive an
-                // abort while it runs.
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                reported_tx.send(reported).unwrap();
-            }
-        });
-        tasks.insert(
-            key.clone(),
-            ActiveTask {
-                data: TaskData::default(),
-                started_at: Instant::now(),
-                work: work_abort,
-                reporter,
-                aborted_at: Arc::new(OnceLock::new()),
-            },
-        );
+                Some(TaskMetadata { gpu_ms: None })
+            ),
+            Report::Complete(_)
+        ));
+    }
 
-        ran_rx.await.unwrap();
-        tokio::task::yield_now().await;
-
-        // The CancelTask arm.
-        if let Some(entry) = tasks.get(&key) {
-            entry.value().work.abort();
-            drop(entry);
-            tasks.remove(&key);
-        }
-
-        assert_eq!(
-            reported_rx.await,
-            Ok(true),
-            "the completion was swallowed by the cancel"
-        );
+    #[tokio::test]
+    async fn watchdog_takeover_suppresses_late_results_even_after_removal() {
+        let tasks = DashMap::new();
+        let mut active = active_task(tokio::spawn(std::future::pending()));
+        active.reporter = Some(tokio::spawn(std::future::pending()));
+        active.started_at = Instant::now() - ABORT_GRACE - Duration::from_secs(1);
+        let attempt = active.attempt.clone();
+        attempt.aborted_at.set(active.started_at).unwrap();
+        let id = active.work.id();
+        tasks.insert(key(), active);
+        let (_, wedged) = sweep_tasks(&tasks, Duration::ZERO);
+        assert_eq!(wedged.len(), 1);
+        assert!(matches!(
+            owned_report(
+                &tasks,
+                &key(),
+                id,
+                &attempt,
+                Ok((proto::TaskStatus::FailedRetryable, None))
+            ),
+            Report::Nothing
+        ));
+        tasks.remove(&key());
+        assert!(matches!(
+            owned_report(
+                &tasks,
+                &key(),
+                id,
+                &attempt,
+                Ok((
+                    proto::TaskStatus::Succeeded,
+                    Some(TaskMetadata { gpu_ms: None })
+                ))
+            ),
+            Report::Nothing
+        ));
+        report_failures(&tasks, wedged, |_| async {
+            panic!("failure no longer owned")
+        })
+        .await;
     }
 }

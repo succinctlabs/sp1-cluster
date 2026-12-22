@@ -1,13 +1,17 @@
 pub mod balanced;
 pub mod default;
 
-use std::{fmt::Debug, sync::Arc};
+use std::{
+    fmt::Debug,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-use sp1_cluster_common::proto::{self, TaskType};
+use sp1_cluster_common::proto::{self, TaskStatus, TaskType, WorkerType};
 use tokio::sync::OwnedRwLockWriteGuard;
 use tonic::Status;
 
-use crate::{Coordinator, CoordinatorState, Proof, Task, Worker};
+use crate::{estimate_duration, Coordinator, CoordinatorState, GpuAttempt, Proof, Task, Worker};
 
 // Concrete metadata types that all policies use
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -116,4 +120,64 @@ pub trait AssignmentPolicy: Sized + Clone + Default + Send + Sync + 'static {
         // Default implementation does nothing extra.
         let _ = state;
     }
+}
+
+pub(super) fn dispatch_task<P: AssignmentPolicy>(
+    coord: &Arc<Coordinator<P>>,
+    state: &mut CoordinatorState<P>,
+    task: &Task<P>,
+    worker_type: WorkerType,
+) -> Result<bool, Status> {
+    let weight = task.data.weight;
+    while let Some(worker) = state
+        .workers
+        .values_mut()
+        .filter(|w| {
+            w.is_accepting_tasks()
+                && (w.worker_type == WorkerType::All || w.worker_type == worker_type)
+                && w.weight
+                    .checked_add(weight)
+                    .is_some_and(|total| total <= w.max_weight)
+        })
+        .min_by_key(|w| w.next_free_time)
+    {
+        let start = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| Status::internal(e.to_string()))?
+            .as_millis()
+            .max(worker.next_free_time);
+        // A failed send means the channel is closed, so the next selection skips this worker.
+        if !coord.send_task(task, worker, "null") {
+            continue;
+        }
+        let proof_id = &task.data.proof_id;
+        tracing::debug!(
+            "[tasks] starting task {} {} {:?} {}",
+            task.id,
+            worker.id,
+            task.data.task_type(),
+            proof_id
+        );
+        worker.weight += weight;
+        worker.next_free_time = start + estimate_duration(task.data.task_type());
+        worker.add_assignment((proof_id.clone(), task.id.clone()));
+        let stored = state
+            .proofs
+            .get_mut(proof_id)
+            .unwrap()
+            .tasks
+            .get_mut(&task.id)
+            .unwrap();
+        stored.worker = Some(worker.id.clone());
+        stored.status = TaskStatus::Running;
+        stored.gpu_attempts.insert(
+            worker.id.clone(),
+            GpuAttempt {
+                on_gpu: matches!(worker.worker_type, WorkerType::Gpu | WorkerType::All),
+                credited: false,
+            },
+        );
+        return Ok(true);
+    }
+    Ok(false)
 }

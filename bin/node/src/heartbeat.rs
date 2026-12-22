@@ -141,8 +141,7 @@ pub(crate) async fn send_beat(
     let request = build_heartbeat_request(&client.worker_id, tasks);
     match tokio::time::timeout(HEARTBEAT_RPC_TIMEOUT, client.heartbeat_once(request)).await {
         Ok(Ok(())) => true,
-        // Expected until the main loop's `open()` registers this worker, and
-        // after an eviction until it re-registers. Both self-heal.
+        // A draining worker can outlive its registration without reopening the stream.
         Ok(Err(status)) if status.code() == tonic::Code::NotFound => {
             tracing::debug!("heartbeat for unregistered worker: {status}");
             false
@@ -183,8 +182,6 @@ async fn heartbeat_loop(
         },
     };
 
-    // First beat after one full interval. This thread starts before the main
-    // loop registers the worker, so beating immediately always misses.
     let mut ticker = tokio::time::interval_at(
         tokio::time::Instant::now() + HEARTBEAT_INTERVAL,
         HEARTBEAT_INTERVAL,
@@ -199,9 +196,7 @@ async fn heartbeat_loop(
     }
 }
 
-/// One-pass snapshot so the reported task ids and weight stay consistent — the
-/// coordinator schedules on the weight. Separate passes could tear under
-/// concurrent task churn.
+/// Separate passes could report task IDs and weight from different assignments.
 fn build_heartbeat_request(
     worker_id: &str,
     tasks: &DashMap<(String, String), ActiveTask>,
@@ -335,8 +330,8 @@ mod tests {
                 },
                 started_at: Instant::now(),
                 work: work.abort_handle(),
-                reporter: work,
-                aborted_at: Arc::new(std::sync::OnceLock::new()),
+                reporter: Some(work),
+                attempt: Arc::default(),
             }
         };
         let tasks = DashMap::new();
@@ -360,5 +355,66 @@ mod tests {
                 (&"p2".to_string(), &"t2".to_string())
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn wedged_tasks_keep_beating_until_each_failure_settles() {
+        let tasks = DashMap::new();
+        for (proof, id, weight) in [("p1", "t1", 3), ("p2", "t2", 4)] {
+            let work = tokio::spawn(std::future::pending::<()>());
+            let aborted = Instant::now() - crate::ABORT_GRACE - Duration::from_secs(1);
+            tasks.insert(
+                (proof.to_owned(), id.to_owned()),
+                ActiveTask {
+                    data: TaskData {
+                        weight,
+                        ..Default::default()
+                    },
+                    started_at: aborted,
+                    work: work.abort_handle(),
+                    reporter: Some(tokio::spawn(async move { work.await.unwrap() })),
+                    attempt: Arc::new(crate::Attempt {
+                        aborted_at: std::sync::OnceLock::from(aborted),
+                        ..Default::default()
+                    }),
+                },
+            );
+        }
+        let (panicked, mut wedged) = crate::sweep_tasks(&tasks, Duration::ZERO);
+        assert!(panicked.is_empty());
+        wedged.sort_by(|a, b| a.key.cmp(&b.key));
+        let assert_beats = |expected: &[(&str, &str)], weight| {
+            for _ in 0..2 {
+                let request = build_heartbeat_request("w1", &tasks);
+                let mut ids: Vec<_> = request
+                    .active_task_proof_ids
+                    .iter()
+                    .zip(&request.active_task_ids)
+                    .map(|(p, t)| (p.as_str(), t.as_str()))
+                    .collect();
+                ids.sort();
+                assert_eq!(ids, expected);
+                assert_eq!(request.current_weight, weight);
+                let (panicked, wedged) = crate::sweep_tasks(&tasks, Duration::ZERO);
+                assert!(panicked.is_empty() && wedged.is_empty());
+            }
+        };
+        let both = &[("p1", "t1"), ("p2", "t2")];
+        assert_beats(both, 7);
+        let mut expected = both.iter();
+        crate::report_failures(&tasks, wedged, |(proof, task)| {
+            assert_eq!(expected.next(), Some(&(proof.as_str(), task.as_str())));
+            async move {
+                tokio::task::yield_now().await;
+                if task == "t1" {
+                    assert_beats(both, 7);
+                } else {
+                    assert_beats(&[("p2", "t2")], 4);
+                }
+            }
+        })
+        .await;
+        assert!(expected.next().is_none());
+        assert_beats(&[], 0);
     }
 }

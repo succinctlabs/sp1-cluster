@@ -529,6 +529,8 @@ pub struct Worker<P: AssignmentPolicy> {
 
     /// Any extra state tracked by the assignment policy.
     pub extra: P::WorkerState,
+
+    pub(crate) unconfirmed_missing: HashSet<(String, String)>,
 }
 
 impl<P: AssignmentPolicy> Worker<P> {
@@ -546,15 +548,38 @@ impl<P: AssignmentPolicy> Worker<P> {
             max_weight,
             next_free_time: 0,
             active_tasks: HashSet::new(),
-            last_heartbeat: SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_secs(),
+            last_heartbeat: unix_now(),
             channel,
             closed: false,
             identity,
             extra: P::WorkerState::default(),
+            unconfirmed_missing: HashSet::new(),
         }
+    }
+
+    pub fn add_assignment(&mut self, key: (String, String)) -> bool {
+        self.unconfirmed_missing.remove(&key);
+        self.active_tasks.insert(key)
+    }
+
+    pub fn remove_assignment(&mut self, key: &(String, String)) -> bool {
+        self.unconfirmed_missing.remove(key);
+        self.active_tasks.remove(key)
+    }
+
+    fn send_cancel(&self, proof_id: &str, task_id: &str) -> bool {
+        self.channel
+            .send(Ok(ServerMessage {
+                message: Some(server_message::Message::CancelTask(CancelTask {
+                    proof_id: proof_id.to_owned(),
+                    task_id: task_id.to_owned(),
+                })),
+            }))
+            .is_ok()
+    }
+
+    pub fn is_accepting_tasks(&self) -> bool {
+        !self.closed && !self.channel.is_closed()
     }
 }
 
@@ -942,11 +967,12 @@ impl<P: AssignmentPolicy> Coordinator<P> {
             // Policy weight is charged when a worker takes the task and released when it
             // gives it up. A completion from a worker that no longer holds it — preempted,
             // or superseded by a redelivery — was already released by whoever took it.
-            let still_owned = state.workers.get(&worker_id).is_some_and(|w| {
-                w.active_tasks
-                    .contains(&(proof_id.clone(), task_id.clone()))
-            });
-            if still_owned {
+            let assignment = (proof_id.clone(), task_id.clone());
+            if state
+                .workers
+                .get(&worker_id)
+                .is_some_and(|w| w.active_tasks.contains(&assignment))
+            {
                 P::post_task_update_state(
                     &mut state,
                     proof_extra,
@@ -967,10 +993,7 @@ impl<P: AssignmentPolicy> Coordinator<P> {
             // Update worker state.
             let mut capacity_freed = released_assignments;
             if let Some(worker) = state.workers.get_mut(&worker_id) {
-                if worker
-                    .active_tasks
-                    .remove(&(proof_id.clone(), task_id.clone()))
-                {
+                if worker.remove_assignment(&assignment) {
                     worker.weight = worker.weight.saturating_sub(task_weight);
 
                     // Handle logic if the worker has no more tasks.
@@ -1069,23 +1092,11 @@ impl<P: AssignmentPolicy> Coordinator<P> {
             let Some(worker) = state.workers.get_mut(owner) else {
                 continue;
             };
-            if !worker
-                .active_tasks
-                .remove(&(proof_id.to_string(), task.id.clone()))
-            {
+            if !worker.remove_assignment(&(proof_id.to_string(), task.id.clone())) {
                 continue;
             }
             released = true;
-            if worker
-                .channel
-                .send(Ok(ServerMessage {
-                    message: Some(server_message::Message::CancelTask(CancelTask {
-                        proof_id: proof_id.to_string(),
-                        task_id: task.id.clone(),
-                    })),
-                }))
-                .is_err()
-            {
+            if !worker.send_cancel(proof_id, &task.id) {
                 tracing::error!("Failed to send CancelTask to worker {}", worker.id);
             }
             worker.weight = worker.weight.saturating_sub(task.data.weight);
@@ -1133,6 +1144,12 @@ impl<P: AssignmentPolicy> Coordinator<P> {
         active_task_ids: &[String],
         current_weight: u32,
     ) -> Result<(), Status> {
+        if active_task_proof_ids.len() != active_task_ids.len() {
+            return Err(Status::invalid_argument(
+                "active_task_proof_ids and active_task_ids must have equal length",
+            ));
+        }
+
         let mut state = self
             .state
             .clone()
@@ -1145,10 +1162,7 @@ impl<P: AssignmentPolicy> Coordinator<P> {
             .ok_or_else(|| Status::not_found(format!("worker {worker_id} not found")))?;
         let mut worker_set = HashSet::new();
 
-        worker.last_heartbeat = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        worker.last_heartbeat = unix_now();
 
         // Handle any tasks the worker is working on that are not tracked in the coordinator, and
         // cancel them.
@@ -1160,16 +1174,7 @@ impl<P: AssignmentPolicy> Coordinator<P> {
                     worker_id,
                     (proof_id, task_id)
                 );
-                if worker
-                    .channel
-                    .send(Ok(ServerMessage {
-                        message: Some(server_message::Message::CancelTask(CancelTask {
-                            task_id: task_id.to_string(),
-                            proof_id: proof_id.to_string(),
-                        })),
-                    }))
-                    .is_err()
-                {
+                if !worker.send_cancel(proof_id, task_id) {
                     tracing::error!(
                         "Failed to send CancelTask to worker {} (subscriber connection closed?)",
                         worker_id
@@ -1179,34 +1184,59 @@ impl<P: AssignmentPolicy> Coordinator<P> {
             worker_set.insert(tuple);
         }
 
-        // Handle any tasks the worker is not working on that it should be working on, and resend them.
-        let worker = worker.clone();
-        let mut tasks_to_remove = vec![];
-        for tuple in &worker.active_tasks {
-            if !worker_set.contains(tuple) {
-                tracing::warn!(
-                    "worker {} is not working on expected task {:?}",
-                    worker_id,
-                    tuple
-                );
-                if let Some(task) = state
-                    .proofs
-                    .get(&tuple.0)
-                    .and_then(|p| p.tasks.get(&tuple.1))
-                {
+        worker
+            .unconfirmed_missing
+            .retain(|key| worker.active_tasks.contains(key) && !worker_set.contains(key));
+
+        let missing: Vec<_> = worker
+            .active_tasks
+            .difference(&worker_set)
+            .cloned()
+            .collect();
+        let mut should_assign = false;
+        for key in missing {
+            let worker = &state.workers[worker_id];
+            let task = state.proofs.get(&key.0).and_then(|p| p.tasks.get(&key.1));
+            tracing::warn!(
+                "worker {} is not working on expected task {:?}",
+                worker_id,
+                key
+            );
+            if let Some(task) = task {
+                let finalized = is_final(task.status);
+                if !finalized && worker.is_accepting_tasks() {
                     let metadata = P::get_task_input_metadata(&state, task);
-                    let metadata_string = serde_json::to_string(&metadata).unwrap_or_else(|e| {
+                    let metadata = serde_json::to_string(&metadata).unwrap_or_else(|e| {
                         tracing::error!("Failed to serialize metadata: {}", e);
                         "null".to_string()
                     });
-                    self.send_task(task, &worker, &metadata_string);
-                } else {
-                    tracing::error!("task {} not found", tuple.1);
-                    tasks_to_remove.push(tuple.clone());
+                    if self.send_task(task, worker, &metadata) {
+                        state
+                            .workers
+                            .get_mut(worker_id)
+                            .unwrap()
+                            .unconfirmed_missing
+                            .remove(&key);
+                        continue;
+                    }
                 }
+
+                // The first snapshot may predate delivery. Before reusing the slot,
+                // queue a cancellation or wait for a second miss.
+                let worker = state.workers.get_mut(worker_id).unwrap();
+                let confirmed = worker.unconfirmed_missing.contains(&key);
+                let cancelled = (finalized || confirmed) && worker.send_cancel(&key.0, &key.1);
+                if !confirmed && !cancelled {
+                    worker.unconfirmed_missing.insert(key);
+                    continue;
+                }
+            } else {
+                tracing::error!("task {} not found", key.1);
             }
+            Self::release_missing_task(&mut state, worker_id, &key);
+            should_assign = true;
         }
-        let assigned = Self::assigned_weight(&state, &worker.active_tasks);
+        let assigned = Self::assigned_weight(&state, &state.workers[worker_id].active_tasks);
         if assigned != current_weight {
             tracing::debug!(
                 "worker {} reports weight {} against {} assigned",
@@ -1216,15 +1246,8 @@ impl<P: AssignmentPolicy> Coordinator<P> {
             );
         }
 
-        let mut should_assign = false;
         let worker = state.workers.get_mut(worker_id).unwrap();
         worker.weight = assigned;
-        if !tasks_to_remove.is_empty() {
-            for tuple in tasks_to_remove {
-                worker.active_tasks.remove(&tuple);
-            }
-            should_assign = true;
-        }
         // As a catchall, handle logic here if the worker is empty.
         if worker.active_tasks.is_empty() {
             let id = worker.id.clone();
@@ -1235,9 +1258,45 @@ impl<P: AssignmentPolicy> Coordinator<P> {
         }
         // Assign tasks if it's possible the worker will get new tasks.
         if should_assign {
-            self.assign_tasks(state).await.unwrap();
+            self.assign_tasks(state).await?;
         }
         Ok(())
+    }
+
+    fn release_missing_task(
+        state: &mut CoordinatorState<P>,
+        worker_id: &str,
+        key: &(String, String),
+    ) {
+        let worker = state.workers.get_mut(worker_id).unwrap();
+        worker.remove_assignment(key);
+
+        let Some(proof) = state.proofs.get_mut(&key.0) else {
+            return;
+        };
+        let Some(task) = proof.tasks.get_mut(&key.1) else {
+            return;
+        };
+        if task.worker.as_deref() != Some(worker_id) {
+            return;
+        }
+        task.worker = None;
+        let pending = if is_final(task.status) {
+            None
+        } else {
+            task.status = TaskStatus::Pending;
+            proof.removed_owners.insert(worker_id.to_string());
+            Some(task.clone())
+        };
+        let extra = task.extra.clone();
+        let weight = task.data.weight;
+        let task_type = task.data.task_type();
+        let proof_extra = proof.extra.clone();
+
+        P::post_task_update_state(state, proof_extra, &key.1, extra, weight, &key.0, task_type);
+        if let Some(task) = pending {
+            P::enqueue_task(state, task);
+        }
     }
 
     /// Advance the GPU availability integral by one periodic tick.
@@ -1272,8 +1331,8 @@ impl<P: AssignmentPolicy> Coordinator<P> {
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap()
                 .as_secs();
-            // (worker_id, worker_type, heartbeat_age_secs at time of cleanup)
-            let mut dead_workers: Vec<(String, WorkerType, u64)> = vec![];
+            // A heartbeat or reconnect can refresh a worker between locks.
+            let mut dead_workers: Vec<String> = vec![];
             for (id, worker) in &state.workers {
                 if worker.last_heartbeat + state.worker_heartbeat_timeout_secs < now {
                     let heartbeat_age = now.saturating_sub(worker.last_heartbeat);
@@ -1282,7 +1341,7 @@ impl<P: AssignmentPolicy> Coordinator<P> {
                         id,
                         heartbeat_age
                     );
-                    dead_workers.push((id.clone(), worker.worker_type, heartbeat_age));
+                    dead_workers.push(id.clone());
                 }
             }
             if !dead_workers.is_empty() {
@@ -1293,14 +1352,27 @@ impl<P: AssignmentPolicy> Coordinator<P> {
                     .write_owned()
                     .instrument(tracing::debug_span!("acquire_write"))
                     .await;
-                for (id, worker_type, heartbeat_age) in dead_workers {
+                let now = unix_now();
+                let mut removed_any = false;
+                for id in dead_workers {
+                    let Some(worker) = state.workers.get(&id) else {
+                        continue;
+                    };
+                    if worker.last_heartbeat + state.worker_heartbeat_timeout_secs >= now {
+                        continue;
+                    }
+                    let worker_type = worker.worker_type;
+                    let heartbeat_age = now.saturating_sub(worker.last_heartbeat);
                     if let Some(metrics) = &self.metrics {
                         metrics.increment_dead_workers(worker_type);
                         metrics.record_dead_worker_heartbeat_age(worker_type, heartbeat_age as f64);
                     }
                     self.remove_worker_internal(&mut state, id).await;
+                    removed_any = true;
                 }
-                self.assign_tasks(state).await.unwrap()
+                if removed_any {
+                    self.assign_tasks(state).await.unwrap();
+                }
             }
         });
     }
@@ -1352,25 +1424,31 @@ impl<P: AssignmentPolicy> Coordinator<P> {
             .await;
 
         track_latency!("worker.heartbeat.first", {
+            eyre::ensure!(
+                !channel.is_closed(),
+                "worker {worker_id} disconnected during registration"
+            );
             // Check if worker already exists
-            if let Some(worker) = state.workers.get_mut(&worker_id) {
+            let existed = if let Some(worker) = state.workers.get_mut(&worker_id) {
                 tracing::info!("Worker already exists");
                 worker.channel = channel;
                 // Refresh the identity: a worker reconnecting after an upgrade
                 // re-sends OpenRequest with new build fields. Without this the
                 // coordinator would report the worker's pre-upgrade identity.
                 worker.identity = identity;
-                return Ok(true);
-            }
-
-            state.workers.insert(
-                worker_id.clone(),
-                Worker::new(worker_id, worker_type, max_weight, channel, identity),
-            );
+                worker.last_heartbeat = unix_now();
+                true
+            } else {
+                state.workers.insert(
+                    worker_id.clone(),
+                    Worker::new(worker_id, worker_type, max_weight, channel, identity),
+                );
+                false
+            };
             // Assign tasks now that a worker is available.
             self.assign_tasks(state).await?;
-        });
-        Ok(false)
+            Ok(existed)
+        })
     }
 
     /// Just remove a worker with borrowed state and without reassigning tasks.
@@ -1531,9 +1609,7 @@ impl<P: AssignmentPolicy> Coordinator<P> {
                 task_type,
             );
             if let Some(worker) = state.workers.get_mut(&worker_id) {
-                worker
-                    .active_tasks
-                    .remove(&(proof_id.clone(), task_id.clone()));
+                worker.remove_assignment(&(proof_id.clone(), task_id.clone()));
                 worker.weight = worker.weight.saturating_sub(task_weight);
                 if worker.active_tasks.is_empty() {
                     let worker = worker.clone();
@@ -1633,9 +1709,7 @@ impl<P: AssignmentPolicy> Coordinator<P> {
 
         // Update worker state.
         if let Some(worker) = state.workers.get_mut(&worker_id) {
-            worker
-                .active_tasks
-                .remove(&(proof_id.clone(), task_id.clone()));
+            worker.remove_assignment(&(proof_id.clone(), task_id.clone()));
             worker.weight = worker.weight.saturating_sub(task.data.weight);
         }
 
@@ -1955,8 +2029,10 @@ impl<P: AssignmentPolicy> Coordinator<P> {
         .await
     }
 
-    /// Send a task to a worker.
-    pub fn send_task(self: &Arc<Self>, task: &Task<P>, worker: &Worker<P>, metadata: &str) {
+    /// Record the assignment only if the channel accepts the task.
+    /// Success does not confirm that the worker received it.
+    #[must_use]
+    pub fn send_task(self: &Arc<Self>, task: &Task<P>, worker: &Worker<P>, metadata: &str) -> bool {
         let msg = ServerMessage {
             message: Some(server_message::Message::NewTask(WorkerTask {
                 task_id: task.id.clone(),
@@ -1969,7 +2045,9 @@ impl<P: AssignmentPolicy> Coordinator<P> {
                 "Failed to send task to worker {}: (channel closed)",
                 worker.id
             );
+            return false;
         }
+        true
     }
 
     /// Remove dead subscribers from the Coordinator and send heartbeats to the rest.
@@ -2534,6 +2612,465 @@ mod tests {
         Coordinator::new()
     }
 
+    type Deliveries = mpsc::UnboundedReceiver<Result<ServerMessage, Status>>;
+
+    async fn connect_worker<P: AssignmentPolicy>(
+        c: &Arc<Coordinator<P>>,
+        id: &str,
+        kind: WorkerType,
+    ) -> Deliveries {
+        let (tx, rx) = mpsc::unbounded_channel();
+        c.add_worker(id.into(), kind, 24, tx, WorkerIdentity::default())
+            .await
+            .unwrap();
+        rx
+    }
+
+    fn next_task(rx: &mut Deliveries) -> String {
+        match rx.try_recv().unwrap().unwrap().message {
+            Some(server_message::Message::NewTask(task)) => task.task_id,
+            _ => panic!("expected NewTask"),
+        }
+    }
+
+    fn next_cancel(rx: &mut Deliveries) -> (String, String) {
+        match rx.try_recv().unwrap().unwrap().message {
+            Some(server_message::Message::CancelTask(cancel)) => (cancel.proof_id, cancel.task_id),
+            _ => panic!("expected CancelTask"),
+        }
+    }
+
+    async fn submit_gpu_task<P: AssignmentPolicy<ProofState = ()>>(
+        c: &Arc<Coordinator<P>>,
+    ) -> String {
+        c.state
+            .write()
+            .await
+            .proofs
+            .entry("p".into())
+            .or_insert_with(|| Proof::new("p".into(), None, ()));
+        c.create_task(TaskData {
+            proof_id: "p".into(),
+            task_type: TaskType::ProveShard as i32,
+            weight: 8,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn worker_with_assignment() -> (Arc<Coordinator<DefaultPolicy>>, Deliveries, String) {
+        let c = Arc::new(coordinator());
+        let old = connect_worker(&c, "old", WorkerType::Gpu).await;
+        let id = submit_gpu_task(&c).await;
+        (c, old, id)
+    }
+
+    #[tokio::test]
+    async fn dropped_registration_cannot_replace_a_working_stream() {
+        let c = Arc::new(coordinator());
+        let mut live = connect_worker(&c, "w", WorkerType::Gpu).await;
+        for id in ["new", "w"] {
+            let (tx, rx) = mpsc::unbounded_channel();
+            drop(rx);
+            assert!(c
+                .add_worker(
+                    id.into(),
+                    WorkerType::Gpu,
+                    24,
+                    tx,
+                    WorkerIdentity::default(),
+                )
+                .await
+                .is_err());
+        }
+        assert!(!c.state.read().await.workers.contains_key("new"));
+        let task = submit_gpu_task(&c).await;
+        assert_eq!(next_task(&mut live), task);
+    }
+
+    #[tokio::test]
+    async fn disconnected_worker_gets_no_assignment_until_reconnect() {
+        let c = Arc::new(coordinator());
+        drop(connect_worker(&c, "w", WorkerType::Gpu).await);
+        let id = submit_gpu_task(&c).await;
+        {
+            let state = c.state.read().await;
+            let task = &state.proofs["p"].tasks[&id];
+            assert_eq!(task.status, TaskStatus::Pending);
+            assert!(task.worker.is_none());
+            assert!(task.gpu_attempts.is_empty());
+            assert_eq!(state.workers["w"].weight, 0);
+        }
+        let mut live = connect_worker(&c, "w", WorkerType::Gpu).await;
+        assert_eq!(next_task(&mut live), id);
+    }
+
+    #[tokio::test]
+    async fn missing_delivery_moves_to_spare_only_when_stream_dies() {
+        let (c, mut old, id) = worker_with_assignment().await;
+        assert_eq!(next_task(&mut old), id);
+        let mut spare = connect_worker(&c, "spare", WorkerType::Gpu).await;
+        c.handle_heartbeat("old", &[], &[], 0).await.unwrap();
+        assert_eq!(next_task(&mut old), id);
+        assert!(spare.is_empty());
+        drop(old);
+        c.handle_heartbeat("old", &[], &[], 0).await.unwrap();
+        assert!(spare.is_empty());
+        c.handle_heartbeat("old", &[], &[], 0).await.unwrap();
+        assert_eq!(next_task(&mut spare), id);
+        let state = c.state.read().await;
+        assert_eq!(state.workers["old"].weight, 0);
+        assert_eq!(
+            state.proofs["p"].tasks[&id].worker.as_deref(),
+            Some("spare")
+        );
+    }
+
+    #[tokio::test]
+    async fn flapping_stream_does_not_reset_missing_confirmation() {
+        let (c, mut old, id) = worker_with_assignment().await;
+        assert_eq!(next_task(&mut old), id);
+        let mut spare = connect_worker(&c, "spare", WorkerType::Gpu).await;
+        drop(old);
+        c.handle_heartbeat("old", &[], &[], 0).await.unwrap();
+        assert!(spare.is_empty());
+        drop(connect_worker(&c, "old", WorkerType::Gpu).await);
+        c.handle_heartbeat("old", &[], &[], 0).await.unwrap();
+        assert_eq!(next_task(&mut spare), id);
+    }
+
+    #[tokio::test]
+    async fn completion_clears_a_disconnected_workers_miss() {
+        let (c, mut old, id) = worker_with_assignment().await;
+        assert_eq!(next_task(&mut old), id);
+        drop(old);
+        c.handle_heartbeat("old", &[], &[], 0).await.unwrap();
+        c.complete_task(
+            "old".into(),
+            "p".into(),
+            id,
+            policy::TaskMetadata::default(),
+        )
+        .await
+        .unwrap();
+        assert!(c.state.read().await.workers["old"]
+            .unconfirmed_missing
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn retry_on_same_worker_does_not_inherit_a_miss() {
+        let (c, mut old, id) = worker_with_assignment().await;
+        assert_eq!(next_task(&mut old), id);
+        drop(old);
+        c.handle_heartbeat("old", &[], &[], 0).await.unwrap();
+        c.fail_task("old".into(), "p".into(), id.clone(), true)
+            .await
+            .unwrap();
+        assert!(c.state.read().await.workers["old"]
+            .unconfirmed_missing
+            .is_empty());
+        let mut reopened = connect_worker(&c, "old", WorkerType::Gpu).await;
+        assert_eq!(next_task(&mut reopened), id);
+        drop(reopened);
+        let spare = connect_worker(&c, "spare", WorkerType::Gpu).await;
+        c.handle_heartbeat("old", &[], &[], 0).await.unwrap();
+        assert!(spare.is_empty());
+        assert_eq!(c.state.read().await.workers["old"].weight, 8);
+    }
+
+    #[tokio::test]
+    async fn worker_assignment_helpers_clear_unconfirmed_missing() {
+        let (c, mut old, id) = worker_with_assignment().await;
+        assert_eq!(next_task(&mut old), id);
+        drop(old);
+        c.handle_heartbeat("old", &[], &[], 0).await.unwrap();
+        let key = ("p".to_string(), id);
+        let mut state = c.state.write().await;
+        let worker = state.workers.get_mut("old").unwrap();
+        assert!(worker.unconfirmed_missing.contains(&key));
+        assert!(worker.remove_assignment(&key));
+        assert!(!worker.active_tasks.contains(&key));
+        assert!(worker.unconfirmed_missing.is_empty());
+        worker.unconfirmed_missing.insert(key.clone());
+        assert!(worker.add_assignment(key.clone()));
+        assert!(worker.active_tasks.contains(&key));
+        assert!(worker.unconfirmed_missing.is_empty());
+    }
+
+    #[tokio::test]
+    async fn drain_requeues_only_missing_work_and_releases_weight_once() {
+        let c = Arc::new(Coordinator::<policy::balanced::BalancedPolicy>::new());
+        let mut old = connect_worker(&c, "old", WorkerType::Gpu).await;
+        let busy = submit_gpu_task(&c).await;
+        assert_eq!(next_task(&mut old), busy);
+        let late = submit_gpu_task(&c).await;
+        c.close_worker("old".into()).await.unwrap();
+        assert_eq!(next_task(&mut old), late);
+        c.handle_heartbeat("old", &["p".into()], std::slice::from_ref(&busy), 8)
+            .await
+            .unwrap();
+        assert!(old.is_empty());
+        assert_eq!(
+            c.state.read().await.proofs["p"].tasks[&late]
+                .worker
+                .as_deref(),
+            Some("old")
+        );
+        for _ in 0..2 {
+            c.handle_heartbeat("old", &["p".into()], std::slice::from_ref(&busy), 8)
+                .await
+                .unwrap();
+        }
+        assert_eq!(next_cancel(&mut old), ("p".into(), late.clone()));
+        assert!(old.is_empty());
+        {
+            let state = c.state.read().await;
+            let proof = &state.proofs["p"];
+            assert_eq!(proof.active_tasks, 2);
+            assert_eq!(proof.tasks[&busy].worker.as_deref(), Some("old"));
+            assert_eq!(proof.tasks[&late].status, TaskStatus::Pending);
+            assert!(proof.tasks[&late].worker.is_none());
+            assert_eq!(proof.tasks[&late].retries, 0);
+            assert_eq!(state.workers["old"].weight, 8);
+            assert_eq!(state.policy.proof_gpu_weights["p"], 8);
+        }
+        let mut spare = connect_worker(&c, "spare", WorkerType::Gpu).await;
+        assert_eq!(next_task(&mut spare), late);
+        assert!(spare.is_empty());
+        assert_eq!(c.state.read().await.policy.proof_gpu_weights["p"], 16);
+    }
+
+    #[tokio::test]
+    async fn reconnect_during_drain_preserves_the_first_missing_heartbeat() {
+        let c = Arc::new(coordinator());
+        let mut old = connect_worker(&c, "old", WorkerType::Gpu).await;
+        let busy = submit_gpu_task(&c).await;
+        assert_eq!(next_task(&mut old), busy);
+        let late = submit_gpu_task(&c).await;
+        c.close_worker("old".into()).await.unwrap();
+        assert_eq!(next_task(&mut old), late);
+        let mut spare = connect_worker(&c, "spare", WorkerType::Gpu).await;
+        let proof_ids = ["p".into()];
+        let active = [busy];
+        c.handle_heartbeat("old", &proof_ids, &active, 8)
+            .await
+            .unwrap();
+        assert!(spare.is_empty());
+        drop(old);
+        let mut reopened = connect_worker(&c, "old", WorkerType::Gpu).await;
+        c.handle_heartbeat("old", &proof_ids, &active, 8)
+            .await
+            .unwrap();
+        assert_eq!(next_task(&mut spare), late);
+        assert_eq!(next_cancel(&mut reopened), ("p".into(), late));
+        let state = c.state.read().await;
+        assert!(state.workers["old"].closed);
+        assert_eq!(
+            state.proofs["p"].tasks[&active[0]].worker.as_deref(),
+            Some("old")
+        );
+    }
+
+    #[tokio::test]
+    async fn late_completion_cancels_the_replacement_before_reusing_its_slot() {
+        for disconnected_misses in 0..=2 {
+            let c = Arc::new(coordinator());
+            let mut first = connect_worker(&c, "first", WorkerType::Gpu).await;
+            let id = submit_gpu_task(&c).await;
+            assert_eq!(next_task(&mut first), id);
+            let mut second = connect_worker(&c, "second", WorkerType::Gpu).await;
+            c.remove_worker("first".into()).await;
+            assert_eq!(next_task(&mut second), id);
+            let large = c
+                .create_task(TaskData {
+                    proof_id: "p".into(),
+                    task_type: TaskType::ProveShard as i32,
+                    weight: 24,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            c.complete_task(
+                "first".into(),
+                "p".into(),
+                id.clone(),
+                policy::TaskMetadata::default(),
+            )
+            .await
+            .unwrap();
+            assert!(second.is_empty());
+
+            // The first snapshot can predate delivery of the replacement copy.
+            if disconnected_misses > 0 {
+                drop(second);
+                c.handle_heartbeat("second", &[], &[], 0).await.unwrap();
+                assert_eq!(c.state.read().await.workers["second"].weight, 8);
+                if disconnected_misses == 2 {
+                    c.handle_heartbeat("second", &[], &[], 0).await.unwrap();
+                    assert_eq!(c.state.read().await.workers["second"].weight, 0);
+                }
+                second = connect_worker(&c, "second", WorkerType::Gpu).await;
+            }
+            if disconnected_misses < 2 {
+                assert!(second.is_empty());
+                c.handle_heartbeat("second", &[], &[], 0).await.unwrap();
+                assert_eq!(next_cancel(&mut second), ("p".into(), id.clone()));
+            }
+            assert_eq!(next_task(&mut second), large);
+            assert!(second.is_empty());
+            let state = c.state.read().await;
+            assert_eq!(state.proofs["p"].tasks[&id].status, TaskStatus::Succeeded);
+            assert_eq!(state.workers["second"].weight, 24);
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_heartbeat_after_close_does_not_revoke_accepted_task() {
+        let (c, mut old, id) = worker_with_assignment().await;
+        assert_eq!(next_task(&mut old), id);
+        let spare = connect_worker(&c, "spare", WorkerType::Gpu).await;
+        c.close_worker("old".into()).await.unwrap();
+        // The worker took this snapshot before it accepted the task.
+        c.handle_heartbeat("old", &[], &[], 0).await.unwrap();
+        assert!(spare.is_empty());
+        assert!(old.is_empty());
+        c.handle_heartbeat("old", &["p".into()], std::slice::from_ref(&id), 8)
+            .await
+            .unwrap();
+        assert!(spare.is_empty());
+        assert!(old.is_empty());
+        let state = c.state.read().await;
+        assert_eq!(state.proofs["p"].tasks[&id].worker.as_deref(), Some("old"));
+        assert!(state.workers["old"].unconfirmed_missing.is_empty());
+    }
+
+    #[tokio::test]
+    async fn heartbeat_between_close_and_fail_task_preserves_retry_accounting() {
+        let (c, mut old, id) = worker_with_assignment().await;
+        assert_eq!(next_task(&mut old), id);
+        let mut spare = connect_worker(&c, "spare", WorkerType::Gpu).await;
+        c.close_worker("old".into()).await.unwrap();
+        c.handle_heartbeat("old", &[], &[], 0).await.unwrap();
+        assert!(spare.is_empty());
+        c.fail_task("old".into(), "p".into(), id.clone(), true)
+            .await
+            .expect("fail_task must not lose ownership to a single intervening heartbeat");
+        assert_eq!(next_task(&mut spare), id);
+        let state = c.state.read().await;
+        assert_eq!(state.proofs["p"].tasks[&id].retries, 1);
+        assert_eq!(
+            state.proofs["p"].tasks[&id].worker.as_deref(),
+            Some("spare")
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_failure_keeps_ownership_through_drain_until_retries_exhaust() {
+        let (c, mut old, id) = worker_with_assignment().await;
+        assert_eq!(next_task(&mut old), id);
+        for _ in 0..MAX_TASK_RETRIES {
+            c.fail_task("old".into(), "p".into(), id.clone(), true)
+                .await
+                .unwrap();
+            assert_eq!(next_task(&mut old), id);
+        }
+        let spare = connect_worker(&c, "spare", WorkerType::Gpu).await;
+        let mut results = c.subscribe_task_channel(&id, 0).await;
+        c.close_worker("old".into()).await.unwrap();
+        for _ in 0..2 {
+            c.handle_heartbeat("old", &["p".into()], std::slice::from_ref(&id), 8)
+                .await
+                .unwrap();
+        }
+        c.fail_task("old".into(), "p".into(), id, true)
+            .await
+            .unwrap();
+        assert!(is_end_of_stream(&results.try_recv().unwrap()));
+        assert!(spare.is_empty());
+    }
+
+    #[tokio::test]
+    async fn heartbeat_revocation_records_removed_owner_for_complete_proof() {
+        let c = Arc::new(coordinator());
+        let (tx, mut proofs_rx) = mpsc::unbounded_channel();
+        c.set_proofs_tx(tx).await;
+        let mut old = connect_worker(&c, "old", WorkerType::Gpu).await;
+        let id = submit_gpu_task(&c).await;
+        assert_eq!(next_task(&mut old), id);
+        c.close_worker("old".into()).await.unwrap();
+        for _ in 0..2 {
+            c.handle_heartbeat("old", &[], &[], 0).await.unwrap();
+        }
+        assert_eq!(next_cancel(&mut old), ("p".into(), id));
+        c.complete_proof("old".into(), "p".into(), None)
+            .await
+            .expect("revoked owner must remain allowed to submit complete_proof");
+        assert!(proofs_rx.try_recv().is_ok());
+    }
+
+    #[tokio::test]
+    async fn reconnect_refreshes_last_heartbeat_before_dispatch() {
+        let c = Arc::new(coordinator());
+        let old = connect_worker(&c, "w", WorkerType::Gpu).await;
+        {
+            let mut state = c.state.write().await;
+            let worker = state.workers.get_mut("w").unwrap();
+            worker.last_heartbeat = worker
+                .last_heartbeat
+                .saturating_sub(DEFAULT_WORKER_HEARTBEAT_TIMEOUT + 5);
+        }
+        drop(old);
+        let id = submit_gpu_task(&c).await;
+        let mut live = connect_worker(&c, "w", WorkerType::Gpu).await;
+        assert_eq!(next_task(&mut live), id);
+        c.cleanup_dead_workers().await;
+        let state = c.state.read().await;
+        assert!(
+            state.workers.contains_key("w"),
+            "reconnected worker must not be evicted immediately after dispatch"
+        );
+        assert_eq!(state.proofs["p"].tasks[&id].worker.as_deref(), Some("w"));
+    }
+
+    #[tokio::test]
+    async fn heartbeat_rejects_mismatched_task_slices() {
+        let c = Arc::new(coordinator());
+        let mut w = connect_worker(&c, "w", WorkerType::Gpu).await;
+        let id = submit_gpu_task(&c).await;
+        assert_eq!(next_task(&mut w), id);
+        let err = c
+            .handle_heartbeat("w", &["p".into()], &[], 8)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+        assert!(c.state.read().await.workers["w"]
+            .active_tasks
+            .contains(&("p".into(), id)));
+    }
+
+    #[tokio::test]
+    async fn dispatch_task_rejects_overflowing_weight() {
+        let c = Arc::new(coordinator());
+        let mut w = connect_worker(&c, "w", WorkerType::Gpu).await;
+        let first = submit_gpu_task(&c).await;
+        assert_eq!(next_task(&mut w), first);
+        let huge = c
+            .create_task(TaskData {
+                proof_id: "p".into(),
+                task_type: TaskType::ProveShard as i32,
+                weight: u32::MAX - 7,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(w.is_empty());
+        let state = c.state.read().await;
+        assert_eq!(state.proofs["p"].tasks[&huge].status, TaskStatus::Pending);
+        assert_eq!(state.workers["w"].weight, 8);
+    }
+
     async fn coordinator_with_task_held_by_w1() -> Arc<Coordinator<DefaultPolicy>> {
         let c = Arc::new(coordinator());
         {
@@ -3089,6 +3626,7 @@ mod tests {
     #[tokio::test]
     async fn assign_tasks_skips_a_closed_worker() {
         let c = Arc::new(coordinator());
+        let _rx = connect_worker(&c, "w1", WorkerType::Gpu).await;
         {
             let mut state = c.state.write().await;
             insert_proof_with_running_gpu_task(&mut state, "p1", "t1", None);
@@ -3101,7 +3639,6 @@ mod tests {
                 .unwrap()
                 .clone();
             c.enqueue_task(&mut state, queued).await;
-            insert_live_worker(&mut state, "w1");
             state.workers.get_mut("w1").unwrap().closed = true;
         }
 
@@ -3356,9 +3893,7 @@ mod tests {
         }
     }
 
-    /// GPU worker with default capacity. The rx side of its message channel is
-    /// dropped, so sends to it fail silently — fine for tests that only assert
-    /// on state, not sent payloads.
+    // This fixture drops the receiver. Scheduling tests must keep a receiver alive.
     fn gpu_worker<P: AssignmentPolicy>(id: &str) -> Worker<P> {
         let (tx, _rx) = mpsc::unbounded_channel();
         Worker::new(
@@ -3431,11 +3966,11 @@ mod tests {
     #[tokio::test]
     async fn assign_tasks_after_dead_worker_picks_up_requeued_task() {
         let c = Arc::new(coordinator());
+        let _rx = connect_worker(&c, "w_live", WorkerType::Gpu).await;
         {
             let mut state = c.state.write().await;
             insert_proof_with_running_gpu_task(&mut state, "p1", "t1", Some("w_dead"));
             insert_dead_worker(&mut state, "w_dead", WorkerType::Gpu, &[("p1", "t1")]);
-            insert_live_worker(&mut state, "w_live");
         }
 
         c.cleanup_dead_workers().await;
@@ -3483,11 +4018,11 @@ mod tests {
     #[tokio::test]
     async fn dead_worker_full_lifecycle_with_late_complete_is_no_op() {
         let c = Arc::new(coordinator());
+        let _rx = connect_worker(&c, "w_live", WorkerType::Gpu).await;
         {
             let mut state = c.state.write().await;
             insert_proof_with_running_gpu_task(&mut state, "p1", "t1", Some("w_dead"));
             insert_dead_worker(&mut state, "w_dead", WorkerType::Gpu, &[("p1", "t1")]);
-            insert_live_worker(&mut state, "w_live");
         }
         let mut subscriber_rx = c.subscribe_task_channel("t1", 0).await;
 
@@ -4202,11 +4737,11 @@ mod tests {
         let c = Arc::new(coordinator());
         let (tx, mut rx) = mpsc::unbounded_channel();
         c.set_proofs_tx(tx).await;
+        let _rx = connect_worker(&c, "w2", WorkerType::Gpu).await;
         {
             let mut state = c.state.write().await;
             insert_proof_with_running_gpu_task(&mut state, "p1", "t1", Some("w1"));
             insert_dead_worker(&mut state, "w1", WorkerType::Gpu, &[("p1", "t1")]);
-            insert_live_worker(&mut state, "w2");
         }
         c.cleanup_dead_workers().await;
         {
@@ -4254,11 +4789,11 @@ mod tests {
         let c = Arc::new(coordinator());
         let (tx, mut rx) = mpsc::unbounded_channel();
         c.set_proofs_tx(tx).await;
+        let _rx = connect_worker(&c, "w2", WorkerType::Gpu).await;
         {
             let mut state = c.state.write().await;
             insert_proof_with_running_gpu_task(&mut state, "p1", "t1", Some("w1"));
             insert_dead_worker(&mut state, "w1", WorkerType::Gpu, &[("p1", "t1")]);
-            insert_live_worker(&mut state, "w2");
         }
         c.cleanup_dead_workers().await;
         {
@@ -4606,11 +5141,17 @@ mod tests {
     #[tokio::test]
     async fn ignored_failure_frees_the_worker_for_queued_work() {
         let c = Arc::new(coordinator());
+        let _rx = connect_worker(&c, "w1", WorkerType::Gpu).await;
         {
             let mut state = c.state.write().await;
             insert_proof_with_running_gpu_task(&mut state, "p1", "t1", Some("w1"));
             mark_task_succeeded(&mut state, "p1", "t1");
-            insert_worker_holding(&mut state, "w1", "p1", "t1");
+            state
+                .workers
+                .get_mut("w1")
+                .unwrap()
+                .active_tasks
+                .insert(("p1".into(), "t1".into()));
 
             // A second proof waiting on the only GPU worker.
             insert_proof_with_running_gpu_task(&mut state, "p2", "t2", None);
@@ -4644,11 +5185,17 @@ mod tests {
     #[tokio::test]
     async fn retryable_failure_does_not_requeue_a_succeeded_task() {
         let c = Arc::new(coordinator());
+        let _rx = connect_worker(&c, "w1", WorkerType::Gpu).await;
         {
             let mut state = c.state.write().await;
             insert_proof_with_running_gpu_task(&mut state, "p1", "t1", Some("w1"));
             mark_task_succeeded(&mut state, "p1", "t1");
-            insert_worker_holding(&mut state, "w1", "p1", "t1");
+            state
+                .workers
+                .get_mut("w1")
+                .unwrap()
+                .active_tasks
+                .insert(("p1".into(), "t1".into()));
         }
 
         c.fail_task("w1".into(), "p1".into(), "t1".into(), true)
@@ -4659,6 +5206,7 @@ mod tests {
         let task = state.proofs.get("p1").unwrap().tasks.get("t1").unwrap();
         assert_eq!(task.status, TaskStatus::Succeeded);
         assert_eq!(task.retries, 0, "a succeeded task must not be retried");
+        assert!(state.policy.gpu_queue.is_empty());
         assert!(
             !state
                 .workers
@@ -5031,6 +5579,7 @@ mod tests {
         // completions must add busy time. The test runs the real assignment path.
         // Thus the test examines the `All -> on_gpu` mapping in the policy.
         let c = Arc::new(coordinator());
+        let _rx = connect_worker(&c, "w1", WorkerType::All).await;
         {
             let mut state = c.state.write().await;
             insert_proof_with_running_gpu_task(&mut state, "p1", "t1", None);
@@ -5043,7 +5592,6 @@ mod tests {
                 .unwrap()
                 .clone();
             c.enqueue_task(&mut state, queued).await;
-            insert_live_worker_of(&mut state, "w1", WorkerType::All);
         }
 
         let state = c.state.clone().write_owned().await;
@@ -5195,6 +5743,7 @@ mod tests {
         // record. Then `complete_task` adds the GPU time from that record. The test
         // does not seed `gpu_attempts` by hand.
         let c = Arc::new(coordinator());
+        let _rx = connect_worker(&c, "w1", WorkerType::Gpu).await;
         {
             let mut state = c.state.write().await;
             insert_proof_with_running_gpu_task(&mut state, "p1", "t1", None);
@@ -5207,7 +5756,6 @@ mod tests {
                 .unwrap()
                 .clone();
             c.enqueue_task(&mut state, queued).await;
-            insert_live_worker(&mut state, "w1");
         }
 
         let state = c.state.clone().write_owned().await;

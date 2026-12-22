@@ -1,21 +1,18 @@
 use std::{
-    cmp::{max, Reverse},
+    cmp::Reverse,
     collections::{BinaryHeap, HashMap},
     sync::Arc,
     time::SystemTime,
 };
 
-use sp1_cluster_common::proto::{CreateProofRequest, TaskStatus, TaskType, WorkerType};
+use sp1_cluster_common::proto::{CreateProofRequest, TaskType, WorkerType};
 use sp1_cluster_common::util::worker_type_from_task_type;
 use tokio::sync::OwnedRwLockWriteGuard;
 use tonic::Status;
 
-use crate::{
-    estimate_duration, is_final, track_latency, Coordinator, CoordinatorState, GpuAttempt, Proof,
-    Task, Worker,
-};
+use crate::{is_final, track_latency, Coordinator, CoordinatorState, Proof, Task, Worker};
 
-use super::{AssignmentPolicy, TaskMetadata};
+use super::{dispatch_task, AssignmentPolicy, TaskMetadata};
 
 /// Balanced policy with per-proof GPU task queues
 #[derive(Clone, Default)]
@@ -83,107 +80,29 @@ impl BalancedPolicy {
         coord: &Arc<Coordinator<Self>>,
         state: &mut CoordinatorState<Self>,
         task: Task<Self>,
-    ) -> Result<Option<String>, Status> {
-        let best_worker_id = track_latency!("coordinator.assign_task", {
+    ) -> Result<bool, Status> {
+        let assigned = track_latency!("coordinator.assign_task", {
             let task_type = task.data.task_type();
             let worker_type = worker_type_from_task_type(task_type);
 
             // Do not assign WorkerType::None tasks.
             if worker_type == WorkerType::None {
-                return Ok(None);
+                return Ok(false);
             }
 
-            // Assign task by finding worker that will be available soonest.
-            let mut best_worker = None;
-            let mut best_worker_time = u128::MAX;
-            let task_weight = task.data.weight;
-            for worker in state.workers.values_mut() {
-                if !worker.closed
-                    // Matching worker type.
-                    && (worker.worker_type == WorkerType::All || worker.worker_type == worker_type)
-                    // Find worker with lowest next_free_time.
-                    && worker.next_free_time < best_worker_time
-                    // Check if worker has enough weight quota.
-                    && worker.weight + task_weight <= worker.max_weight
-                {
-                    best_worker_time = worker.next_free_time;
-                    best_worker = Some(worker);
-                }
-            }
-
-            // Handle state updates if there's a free worker.
-            if let Some(worker) = &mut best_worker {
-                let start_time = max(
-                    SystemTime::now()
-                        .duration_since(SystemTime::UNIX_EPOCH)
-                        .map_err(|e| Status::internal(e.to_string()))?
-                        .as_millis(),
-                    worker.next_free_time,
-                );
-                let task_duration = estimate_duration(task.data.task_type());
-                tracing::debug!(
-                    "[tasks] starting task {} {} {:?} {}",
-                    task.id,
-                    worker.id,
-                    task_type,
-                    task.data.proof_id,
-                );
-                tracing::debug!(
-                    "[update] worker {} duration {} -> {}, adding task {}",
-                    worker.id,
-                    start_time,
-                    start_time + task_duration,
-                    task.id
-                );
-
-                worker.weight += task_weight;
-                worker.next_free_time = start_time + task_duration;
-                worker
-                    .active_tasks
-                    .insert((task.data.proof_id.clone(), task.id.clone()));
-
-                // Set worker
-                let mut_task = state
-                    .proofs
-                    .get_mut(&task.data.proof_id)
-                    .unwrap()
-                    .tasks
-                    .get_mut(&task.id)
-                    .unwrap();
-                mut_task.worker = Some(worker.id.clone());
-                mut_task.status = TaskStatus::Running;
-                // Record this attempt. `complete_task` uses the record to add this
-                // worker's device time. This also works when the coordinator removed
-                // the worker, or when it redelivered the task.
-                mut_task.gpu_attempts.insert(
-                    worker.id.clone(),
-                    GpuAttempt {
-                        on_gpu: matches!(worker.worker_type, WorkerType::Gpu | WorkerType::All),
-                        credited: false,
-                    },
-                );
-
-                // Update proof GPU weight tracking for GPU tasks
-                if worker_type == WorkerType::Gpu {
-                    *state
-                        .policy
-                        .proof_gpu_weights
-                        .entry(task.data.proof_id.clone())
-                        .or_insert(0) += task_weight;
-                }
-            } else {
-                tracing::debug!("no worker available");
-            }
-
-            if let Some(worker) = &best_worker {
-                coord.send_task(&task, worker, "null");
-
+            let assigned = dispatch_task(coord, state, &task, worker_type)?;
+            if assigned {
                 // Pop the task from the appropriate queue
                 match worker_type {
                     WorkerType::Cpu => {
                         state.policy.cpu_queue.pop();
                     }
                     WorkerType::Gpu => {
+                        *state
+                            .policy
+                            .proof_gpu_weights
+                            .entry(task.data.proof_id.clone())
+                            .or_default() += task.data.weight;
                         // Pop from the specific proof's GPU queue
                         if let Some(queue) = state.policy.gpu_queues.get_mut(&task.data.proof_id) {
                             queue.pop();
@@ -196,9 +115,9 @@ impl BalancedPolicy {
                     _ => {}
                 }
             }
-            best_worker.map(|worker| worker.id.clone())
+            assigned
         });
-        Ok(best_worker_id)
+        Ok(assigned)
     }
 }
 
@@ -327,8 +246,7 @@ impl AssignmentPolicy for BalancedPolicy {
                 }
 
                 // Try to assign the task
-                let worker = Self::assign_task(coord, &mut state, task).await?;
-                if worker.is_none() {
+                if !Self::assign_task(coord, &mut state, task).await? {
                     // No available workers, break out of the loop
                     break;
                 }
@@ -360,8 +278,7 @@ impl AssignmentPolicy for BalancedPolicy {
                 }
 
                 // Try to assign the task
-                let worker = Self::assign_task(coord, &mut state, task).await?;
-                if worker.is_none() {
+                if !Self::assign_task(coord, &mut state, task).await? {
                     // No available workers, break out of the loop
                     break;
                 }

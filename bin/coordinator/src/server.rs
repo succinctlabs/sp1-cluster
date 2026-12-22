@@ -59,42 +59,36 @@ impl<P: AssignmentPolicy + Send + Sync + 'static>
     ) -> Result<Response<Self::OpenStream>, Status> {
         let (tx, rx) = mpsc::unbounded_channel();
         let hb = request.into_inner();
-        // Absent means the worker could not determine where it runs. Stored as
-        // an empty string, which is the value no pool claims.
-        let location = hb.location.clone().unwrap_or_default();
+        tracing::info!(
+            "Worker registered: {} (location: {:?})",
+            hb.worker_id,
+            hb.location
+        );
 
-        // Worker registration and message handling
-        tokio::spawn({
-            let tx = tx.clone();
-            let coordinator = self.coordinator.clone();
-            async move {
-                tracing::info!(
-                    "Worker registered: {} (location: {:?})",
+        let worker_type = hb.worker_type();
+        let coordinator = self.coordinator.clone();
+        tokio::spawn(async move {
+            coordinator
+                .add_worker(
                     hb.worker_id,
-                    hb.location
-                );
-
-                if let Err(e) = coordinator
-                    .add_worker(
-                        hb.worker_id.clone(),
-                        hb.worker_type(),
-                        hb.max_weight,
-                        tx,
-                        WorkerIdentity {
-                            version: hb.version.clone(),
-                            git_sha: hb.git_sha.clone(),
-                            image_tag: hb.image_tag.clone(),
-                            gpu_name: hb.gpu_name.clone(),
-                            gpu_memory_total_bytes: hb.gpu_memory_total_bytes,
-                            location,
-                        },
-                    )
-                    .await
-                {
-                    tracing::error!("Failed to add worker: {:?}", e);
-                }
-            }
-        });
+                    worker_type,
+                    hb.max_weight,
+                    tx,
+                    WorkerIdentity {
+                        version: hb.version,
+                        git_sha: hb.git_sha,
+                        image_tag: hb.image_tag,
+                        gpu_name: hb.gpu_name,
+                        gpu_memory_total_bytes: hb.gpu_memory_total_bytes,
+                        // No pool claims the empty string.
+                        location: hb.location.unwrap_or_default(),
+                    },
+                )
+                .await
+        })
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?
+        .map_err(|e| Status::internal(e.to_string()))?;
 
         Ok(Response::new(UnboundedReceiverStream::new(rx)))
     }
@@ -754,49 +748,37 @@ mod open_wiring_tests {
         })
     }
 
-    /// `open()` spawns registration rather than awaiting it, so there is no
-    /// handle to join. Registration has no pending I/O — an uncontended lock and
-    /// a map insert — so on the current-thread runtime it normally completes on
-    /// the first yield; the bound is slack for scheduler changes, not a timer.
-    async fn registered_location<P: AssignmentPolicy + Default + Send + Sync + 'static>(
-        service: &GenericWorkerService<P>,
-        worker_id: &str,
-    ) -> String {
-        for _ in 0..100 {
-            if let Some(worker) = service.coordinator.get_worker(worker_id).await {
-                return worker.identity.location;
-            }
-            tokio::task::yield_now().await;
+    #[tokio::test]
+    async fn open_records_the_location_or_an_empty_string_when_absent() {
+        for (location, expected) in [(Some("us-east-1"), "us-east-1"), (None, "")] {
+            let service: GenericWorkerService<DefaultPolicy> = GenericWorkerService::default();
+            let _stream = WorkerService::open(&service, open_request("w1", location))
+                .await
+                .unwrap();
+            let worker = service.coordinator.get_worker("w1").await.unwrap();
+            assert_eq!(worker.identity.location, expected);
         }
-        panic!("worker should have registered after open()");
     }
 
-    /// Exercises the real `open()` handler end to end: `OpenRequest.location`
-    /// in, worker registered in the coordinator's in-memory state with the
-    /// right location out.
     #[tokio::test]
-    async fn open_wires_location_field_into_coordinator_state() {
+    async fn open_registers_before_returning_so_immediate_close_succeeds() {
         let service: GenericWorkerService<DefaultPolicy> = GenericWorkerService::default();
 
-        WorkerService::open(&service, open_request("w1", Some("us-east-1")))
+        let _stream = WorkerService::open(&service, open_request("w3", None))
             .await
             .unwrap();
 
-        assert_eq!(registered_location(&service, "w1").await, "us-east-1");
-    }
+        WorkerService::close(
+            &service,
+            Request::new(sp1_cluster_common::proto::CloseRequest {
+                worker_id: "w3".into(),
+            }),
+        )
+        .await
+        .expect("immediate close after open() must find the registered worker");
 
-    /// A worker that could not derive its location (not on ECS, or a
-    /// malformed task ARN) leaves the field unset, which must register as an
-    /// empty location rather than failing the open.
-    #[tokio::test]
-    async fn open_without_location_field_registers_empty_location() {
-        let service: GenericWorkerService<DefaultPolicy> = GenericWorkerService::default();
-
-        WorkerService::open(&service, open_request("w2", None))
-            .await
-            .unwrap();
-
-        assert_eq!(registered_location(&service, "w2").await, "");
+        let worker = service.coordinator.get_worker("w3").await.unwrap();
+        assert!(worker.closed);
     }
 }
 
