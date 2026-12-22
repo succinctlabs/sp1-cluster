@@ -1,5 +1,7 @@
 pub mod config;
 mod heartbeat;
+#[cfg(test)]
+mod shutdown_tests;
 mod signals;
 
 use config::NodeConfig;
@@ -50,14 +52,17 @@ pub async fn run(
     }
 
     // Connect to server only after artifacts are ready.
-    let worker_client = WorkerServiceClient::new(
+    let connect = WorkerServiceClient::new(
         node_config.coordinator_rpc.clone(),
         node_config.worker_id.clone(),
         node_config.worker_type,
         node_config.location.clone(),
         node_config.cluster_access_token.clone(),
-    )
-    .await?;
+    );
+    let Some(worker_client) = token.run_until_cancelled(connect).await else {
+        return Ok(());
+    };
+    let worker_client = worker_client?;
 
     match node_config.worker_type {
         #[cfg(not(feature = "gpu"))]
@@ -348,6 +353,38 @@ async fn run_worker_inner(
     worker_client: WorkerServiceClient,
     worker: Arc<SP1ClusterWorker<impl WorkerClient, impl ArtifactClient, impl SP1ProverComponents>>,
 ) -> eyre::Result<()> {
+    // `open()` is single-attempt; retry here so a worker booting before
+    // the coordinator is reachable waits instead of crash-looping.
+    let open = async {
+        loop {
+            match worker_client.open().await {
+                Ok(channel) => break channel,
+                Err(e) => {
+                    tracing::warn!("Failed to open coordinator channel, retrying: {}", e);
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+    };
+    let Some(channel) = token.run_until_cancelled(open).await else {
+        return Ok(());
+    };
+    run_worker_loop(node_config, token, worker_client, channel, move |task| {
+        let worker = worker.clone();
+        tokio::spawn(async move { worker.run_task(&task).await })
+    })
+    .await
+}
+
+async fn run_worker_loop(
+    node_config: NodeConfig,
+    token: CancellationToken,
+    worker_client: WorkerServiceClient,
+    mut channel: tokio::sync::mpsc::UnboundedReceiver<proto::ServerMessage>,
+    spawn_work: impl Fn(proto::WorkerTask) -> JoinHandle<(proto::TaskStatus, Option<TaskMetadata>)>
+        + Send
+        + 'static,
+) -> eyre::Result<()> {
     let tasks: Arc<DashMap<(String, String), ActiveTask>> = Arc::new(DashMap::new());
     // A cancelled task is dropped from `tasks` immediately so a redelivery under the same
     // key is accepted, but its reporter may still be mid-RPC. Draining on `tasks` alone
@@ -362,19 +399,6 @@ async fn run_worker_inner(
 
     let main_handle = tokio::spawn({
         let beats = heartbeat.clock();
-        // `open()` is single-attempt; retry here so a worker booting before
-        // the coordinator is reachable waits instead of crash-looping.
-        let mut channel = loop {
-            match worker_client.open().await {
-                Ok(channel) => break channel,
-                Err(e) => {
-                    tracing::warn!("Failed to open coordinator channel, retrying: {}", e);
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-            }
-        };
-        let tasks = tasks.clone();
-        let token = token.clone();
         async move {
             let mut last_heartbeat = Instant::now();
             // A reconnect can "succeed" yet carry no message, and the dedicated
@@ -396,26 +420,54 @@ async fn run_worker_inner(
             let mut watchdog_ticker = tokio::time::interval(WATCHDOG_PERIOD);
             watchdog_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut last_tick = Instant::now();
-            let mut closed = false;
             let mut drain_started_at: Option<Instant> = None;
             let mut last_drain_log_count: Option<usize> = None;
-            let tasks = tasks.clone();
+            // Keep retrying Close while work drains, without blocking the watchdog.
+            const IDLE_CLOSE_GRACE: Duration = Duration::from_secs(3);
+            let close = async {
+                if let Err(e) = close_acked
+                    .get_or_try_init(|| {
+                        worker_client.close(CloseRequest {
+                            worker_id: node_config.worker_id.clone(),
+                        })
+                    })
+                    .await
+                {
+                    tracing::error!("Failed to close worker: {e:?}");
+                }
+            };
+            tokio::pin!(close);
+            let mut closing = false;
             loop {
+                let closed = drain_started_at.is_some();
+                if let Some(started) = drain_started_at {
+                    if tasks.is_empty() && reporters_in_flight.load(Ordering::SeqCst) == 0 {
+                        // An idle worker has no reports to protect. Give Close a short
+                        // chance to land even if the coordinator stopped first.
+                        let grace = IDLE_CLOSE_GRACE
+                            .min(node_config.drain_timeout)
+                            .saturating_sub(started.elapsed());
+                        if closing && tokio::time::timeout(grace, &mut close).await.is_err() {
+                            tracing::warn!("Coordinator did not acknowledge Close before shutdown");
+                        }
+                        break;
+                    }
+                }
+                // Drain buffered cancellations before ignoring a disconnected receiver.
+                let disconnected = channel.is_closed() && channel.is_empty();
+                let mut reconnect = false;
                 tokio::select! {
-                    // Biased so a loop waking from a long stall drains buffered
-                    // messages before any watchdog reads their timestamps and
-                    // misreads the stall as a dead channel. Load-bearing: with
-                    // random polling, a woken loop can reconnect on stale
-                    // `last_heartbeat` and discard messages it has not read.
-                    //
-                    // Accepted cost: while the channel is closed, `recv` is
-                    // ready instantly with `None` every iteration, so the
-                    // watchdog arm starves for the length of a coordinator
-                    // outage. Benign — everything it checks either reports to
-                    // the unreachable coordinator or tolerates a bounded delay,
-                    // and the stall guard skips one silence check at recovery.
+                    // A disconnected receiver is always ready. Shutdown must win, but
+                    // buffered messages still take priority over the silence watchdog
+                    // after a runtime stall.
                     biased;
-                    msg = channel.recv() => {
+                    _ = token.cancelled(), if !closed => {
+                        drain_started_at = Some(Instant::now());
+                        closing = true;
+                        tracing::info!("Shutdown requested, draining {} task(s)", tasks.len());
+                    }
+                    _ = &mut close, if closing => closing = false,
+                    msg = channel.recv(), if !closed || !disconnected => {
                         match msg {
                             Some(server_msg) => {
                                 last_progress = Instant::now();
@@ -435,11 +487,7 @@ async fn run_worker_inner(
                                     let task_type = data.task_type();
                                     let proof_id = data.proof_id.clone();
                                     let key = (proof_id, task.task_id.clone());
-                                    let work = tokio::spawn({
-                                        let worker = worker.clone();
-                                        let task = task.clone();
-                                        async move { worker.run_task(&task).await }
-                                    });
+                                    let work = spawn_work(task.clone());
                                     let work_abort = work.abort_handle();
                                     let aborted_at = Arc::new(OnceLock::new());
                                     reporters_in_flight.fetch_add(1, Ordering::SeqCst);
@@ -530,20 +578,7 @@ async fn run_worker_inner(
                             }
                             None => {
                                 tracing::error!("Server closed connection");
-                                // Try to reconnect with exponential backoff
-                                match worker_client.open().await
-                                {
-                                    Ok(new_channel) => {
-                                        channel = new_channel;
-                                        last_heartbeat = Instant::now(); // Reset heartbeat timer
-                                    }
-                                    Err(e) => {
-                                        tracing::error!("Failed to reconnect: {}", e);
-                                        last_progress = Instant::now();
-                                        tokio::time::sleep(Duration::from_secs(1)).await;
-                                        continue;
-                                    }
-                                }
+                                reconnect = true;
                             }
                         }
                     }
@@ -562,11 +597,6 @@ async fn run_worker_inner(
                             );
                         }
                         last_tick = Instant::now();
-                        // If the worker is closed and there's no tasks, break out of the loop.
-                        if closed && tasks.is_empty() && reporters_in_flight.load(Ordering::SeqCst) == 0 {
-                            tracing::info!("Worker is closed and has no tasks, breaking out of loop");
-                            break;
-                        }
                         if let Some(started) = drain_started_at {
                             let elapsed = started.elapsed();
                             // Every undelivered outcome has exactly one live reporter;
@@ -608,20 +638,9 @@ async fn run_worker_inner(
                             .await;
                             std::process::exit(1);
                         }
-                        if last_heartbeat.elapsed() > Duration::from_secs(10) {
+                        if !closed && last_heartbeat.elapsed() > Duration::from_secs(10) {
                             tracing::error!("Heartbeat timed out, reconnecting...");
-                            match worker_client.open().await {
-                                Ok(new_channel) => {
-                                    channel = new_channel;
-                                    last_heartbeat = Instant::now(); // Reset heartbeat timer
-                                }
-                                Err(e) => {
-                                    tracing::error!("Failed to reconnect: {}", e);
-                                    last_progress = Instant::now();
-                                    tokio::time::sleep(Duration::from_secs(1)).await;
-                                    continue;
-                                }
-                            }
+                            reconnect = true;
                         }
                         // Handle panicked tasks
                         let mut panicked_tasks = HashSet::new();
@@ -689,7 +708,6 @@ async fn run_worker_inner(
                         if !wedged_reports.is_empty() {
                             // Draining ends in a restart — the only thing that
                             // frees wedged work.
-                            closed = true;
                             drain_started_at.get_or_insert_with(Instant::now);
                             spawn_wedged_report(
                                 &worker_client,
@@ -700,26 +718,23 @@ async fn run_worker_inner(
                             );
                         }
                     }
-                    _ = token.cancelled(), if !closed => {
-                        closed = true;
-                        drain_started_at = Some(Instant::now());
-                        if let Err(e) = worker_client.close(CloseRequest {
-                            worker_id: node_config.worker_id.clone(),
-                        }).await {
-                            tracing::error!("Failed to close worker: {:?}", e);
-                        } else {
-                            let _ = close_acked.set(());
-                        }
-                        if tasks.is_empty() && reporters_in_flight.load(Ordering::SeqCst) == 0 {
-                            tracing::info!("No in-flight tasks; shutting down immediately");
-                            break;
-                        } else {
-                            tracing::info!(
-                                "Shutdown signal received; draining {} in-flight task(s)",
-                                tasks.len()
-                            );
-                        }
-                    }
+                }
+                if reconnect && drain_started_at.is_none() {
+                    token
+                        .run_until_cancelled(async {
+                            match worker_client.open().await {
+                                Ok(new_channel) => {
+                                    channel = new_channel;
+                                    last_heartbeat = Instant::now();
+                                }
+                                Err(e) => {
+                                    tracing::error!("Failed to reconnect: {e}");
+                                    last_progress = Instant::now();
+                                    tokio::time::sleep(Duration::from_secs(1)).await;
+                                }
+                            }
+                        })
+                        .await;
                 }
             }
         }
