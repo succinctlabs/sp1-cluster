@@ -62,9 +62,15 @@ impl Service<http::Request<Body>> for DisconnectingCoordinator {
     }
 }
 
+enum Workload {
+    Idle,
+    DelayedReport,
+    StalledReport,
+}
+
 #[tokio::test]
 async fn idle_worker_shuts_down_during_repeated_reconnect_failures() {
-    assert_shutdown(DisconnectingCoordinator::default(), None).await;
+    assert_shutdown(DisconnectingCoordinator::default(), Workload::Idle).await;
 }
 
 #[tokio::test]
@@ -74,28 +80,32 @@ async fn idle_worker_shuts_down_during_a_stalled_reconnect() {
             stall_reconnect: true,
             ..Default::default()
         },
-        None,
+        Workload::Idle,
     )
     .await;
 }
 
 #[tokio::test]
 async fn disconnect_does_not_cut_short_an_in_flight_report() {
-    let task = proto::WorkerTask {
-        task_id: "in-flight".into(),
-        data: Some(TaskData::default()),
-        ..Default::default()
-    };
-    assert_shutdown(DisconnectingCoordinator::default(), Some(task)).await;
+    assert_shutdown(DisconnectingCoordinator::default(), Workload::DelayedReport).await;
 }
 
-async fn assert_shutdown(coordinator: DisconnectingCoordinator, task: Option<proto::WorkerTask>) {
+#[tokio::test]
+async fn disconnected_worker_reaches_drain_timeout_with_a_stalled_report() {
+    assert_shutdown(DisconnectingCoordinator::default(), Workload::StalledReport).await;
+}
+
+async fn assert_shutdown(coordinator: DisconnectingCoordinator, workload: Workload) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let config = NodeConfig {
+    let mut config = NodeConfig {
         worker_type: WorkerType::Cpu,
         coordinator_rpc: format!("http://{}", listener.local_addr().unwrap()),
         ..NodeConfig::default()
     };
+    if matches!(workload, Workload::StalledReport) {
+        config.drain_timeout = Duration::from_secs(1);
+    }
+    let drain_timeout = config.drain_timeout;
     let server = tokio::spawn(
         Server::builder()
             .add_service(coordinator.clone())
@@ -113,8 +123,13 @@ async fn assert_shutdown(coordinator: DisconnectingCoordinator, task: Option<pro
     let token = CancellationToken::new();
     // End the delivery stream just as the coordinator goes away.
     let (tx, channel) = tokio::sync::mpsc::unbounded_channel();
-    let has_task = task.is_some();
-    if let Some(task) = task {
+    let has_task = !matches!(workload, Workload::Idle);
+    if has_task {
+        let task = proto::WorkerTask {
+            task_id: "in-flight".into(),
+            data: Some(TaskData::default()),
+            ..Default::default()
+        };
         tx.send(proto::ServerMessage {
             message: Some(server_message::Message::NewTask(task)),
         })
@@ -147,23 +162,32 @@ async fn assert_shutdown(coordinator: DisconnectingCoordinator, task: Option<pro
             .await
             .expect("worker never reported the task");
     }
+    let shutdown_requested = Instant::now();
     token.cancel();
     timeout(Duration::from_secs(3), coordinator.closing.notified())
         .await
         .expect("reconnect starved shutdown");
     let attempts_at_close = coordinator.opens.load(Ordering::SeqCst);
-    if has_task {
+    if matches!(workload, Workload::DelayedReport) {
         assert!(
             timeout(Duration::from_secs(4), &mut worker).await.is_err(),
             "the worker abandoned the report after the idle grace period"
         );
         coordinator.release_report.notify_one();
     }
+    // A stalled report stays pending. Allow a full five-second watchdog period
+    // for the worker to observe the drain deadline.
     timeout(Duration::from_secs(6), worker)
         .await
         .expect("unavailable coordinator blocked shutdown")
         .unwrap()
         .unwrap();
+    if matches!(workload, Workload::StalledReport) {
+        assert!(
+            shutdown_requested.elapsed() >= drain_timeout,
+            "worker abandoned the pending report before the drain deadline"
+        );
+    }
     assert_eq!(coordinator.opens.load(Ordering::SeqCst), attempts_at_close);
     server.abort();
 }

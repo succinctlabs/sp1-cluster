@@ -439,7 +439,6 @@ async fn run_worker_loop(
             tokio::pin!(close);
             let mut closing = false;
             loop {
-                let closed = drain_started_at.is_some();
                 if let Some(started) = drain_started_at {
                     if tasks.is_empty() && reporters_in_flight.load(Ordering::SeqCst) == 0 {
                         // An idle worker has no reports to protect. Give Close a short
@@ -461,13 +460,13 @@ async fn run_worker_loop(
                     // buffered messages still take priority over the silence watchdog
                     // after a runtime stall.
                     biased;
-                    _ = token.cancelled(), if !closed => {
+                    _ = token.cancelled(), if drain_started_at.is_none() => {
                         drain_started_at = Some(Instant::now());
                         closing = true;
                         tracing::info!("Shutdown requested, draining {} task(s)", tasks.len());
                     }
                     _ = &mut close, if closing => closing = false,
-                    msg = channel.recv(), if !closed || !disconnected => {
+                    msg = channel.recv(), if drain_started_at.is_none() || !disconnected => {
                         match msg {
                             Some(server_msg) => {
                                 last_progress = Instant::now();
@@ -475,7 +474,7 @@ async fn run_worker_loop(
                                 Some(server_message::Message::NewTask(task)) => {
                                     let data = task.data().unwrap();
                                     tracing::info!("Received task: {}", task.task_id);
-                                    if closed {
+                                    if drain_started_at.is_some() {
                                         tracing::warn!("Worker is closed, ignoring task {}", task.task_id);
                                         continue;
                                     }
@@ -625,7 +624,7 @@ async fn run_worker_loop(
                             }
                         }
                         // Draining has its own timeout (drain_timeout); don't preempt it.
-                        if !closed && !woke_from_stall && last_progress.elapsed() > MAX_CHANNEL_SILENCE {
+                        if drain_started_at.is_none() && !woke_from_stall && last_progress.elapsed() > MAX_CHANNEL_SILENCE {
                             tracing::error!(
                                 "No message from coordinator for {:?} despite successful reconnects; exiting for a clean restart",
                                 last_progress.elapsed()
@@ -638,7 +637,7 @@ async fn run_worker_loop(
                             .await;
                             std::process::exit(1);
                         }
-                        if !closed && last_heartbeat.elapsed() > Duration::from_secs(10) {
+                        if drain_started_at.is_none() && last_heartbeat.elapsed() > Duration::from_secs(10) {
                             tracing::error!("Heartbeat timed out, reconnecting...");
                             reconnect = true;
                         }
