@@ -183,8 +183,7 @@ async fn heartbeat_loop(
         },
     };
 
-    // First beat after one full interval. This thread starts before the main
-    // loop registers the worker, so beating immediately always misses.
+    // Wait one interval for the coordinator to finish registering the worker.
     let mut ticker = tokio::time::interval_at(
         tokio::time::Instant::now() + HEARTBEAT_INTERVAL,
         HEARTBEAT_INTERVAL,
