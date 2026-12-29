@@ -896,36 +896,13 @@ impl<A: ArtifactClient + CompressedUpload, N: FulfillmentNetwork> Fulfiller<A, N
         Ok(())
     }
 
-    async fn copy_artifact(
-        &self,
-        id: String,
-        uri: &str,
-        artifact_type: ArtifactType,
-    ) -> Result<()> {
-        if !self
-            .cluster_artifact_client
-            .exists(&id, artifact_type)
-            .await?
-        {
-            let bytes = self
-                .network
-                .download_artifact(&id, uri, artifact_type)
-                .await?;
-            // Bytes from network bucket are already zstd-compressed, bypass compression
-            self.cluster_artifact_client
-                .upload_raw_compressed(&id, artifact_type, bytes)
-                .await?;
-        }
-        Ok(())
-    }
-
     async fn schedule_request(
         &self,
         request: <N as FulfillmentNetwork>::NetworkRequest,
     ) -> Result<ScheduleOutcome> {
         use crate::network::NetworkRequest;
         let request_id = request.request_id();
-        let program_artifact_id = extract_artifact_name(request.program_uri())?;
+        let mut program_artifact_id = extract_artifact_name(request.program_uri())?;
         let stdin_artifact_id = extract_artifact_name(request.stdin_uri())?;
         let deadline = request.deadline();
 
@@ -934,10 +911,15 @@ impl<A: ArtifactClient + CompressedUpload, N: FulfillmentNetwork> Fulfiller<A, N
 
         // If copying artifacts is enabled, copy the program and stdin artifacts to the cluster bucket.
         if self.copy_artifacts {
-            self.copy_artifact(
-                program_artifact_id.clone(),
+            let download = self.network.download_artifact(
+                &program_artifact_id,
                 request.program_public_uri(),
                 ArtifactType::Program,
+            );
+            program_artifact_id = copy_program(
+                &self.cluster_artifact_client,
+                program_artifact_id.clone(),
+                download,
             )
             .await?;
 
@@ -951,10 +933,16 @@ impl<A: ArtifactClient + CompressedUpload, N: FulfillmentNetwork> Fulfiller<A, N
             } else {
                 ArtifactType::Stdin
             };
-            self.copy_artifact(
-                stdin_artifact_id.clone(),
+            let download = self.network.download_artifact(
+                &stdin_artifact_id,
                 &stdin_fetch_uri,
                 stdin_artifact_type,
+            );
+            copy_artifact(
+                &self.cluster_artifact_client,
+                &stdin_artifact_id,
+                stdin_artifact_type,
+                download,
             )
             .await?;
         }
@@ -987,6 +975,34 @@ impl<A: ArtifactClient + CompressedUpload, N: FulfillmentNetwork> Fulfiller<A, N
             Err(e) => Err(anyhow!("failed to create proof request: {}", e)),
         }
     }
+}
+
+async fn copy_artifact<A: CompressedUpload>(
+    cluster: &A,
+    id: &String,
+    artifact_type: ArtifactType,
+    download: impl Future<Output = Result<Vec<u8>>>,
+) -> Result<()> {
+    if !cluster.exists(id, artifact_type).await? {
+        cluster
+            .upload_raw_compressed(id, artifact_type, download.await?)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn copy_program<A: CompressedUpload>(
+    cluster: &A,
+    id: String,
+    download: impl Future<Output = Result<Vec<u8>>>,
+) -> Result<String> {
+    if cluster.exists(&id, ArtifactType::Program).await? {
+        return Ok(id);
+    }
+    // The destination network can reserve the original name for programs it has checked.
+    let copy_id = format!("artifact_copy_{id}");
+    copy_artifact(cluster, &copy_id, ArtifactType::Program, download).await?;
+    Ok(copy_id)
 }
 
 async fn run_request_tasks<F>(tasks: impl IntoIterator<Item = F>)
@@ -1037,7 +1053,33 @@ pub fn extract_artifact_name(s3_url: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sp1_cluster_artifact::InMemoryArtifactClient;
     use sp1_cluster_common::proto::ClusterComponentInfo;
+
+    #[tokio::test]
+    async fn a_copied_program_never_takes_its_network_name() {
+        let cluster = InMemoryArtifactClient::new();
+        let program = ArtifactType::Program;
+        let id = "artifact_sha256_ab".to_string();
+        let copy = copy_program(&cluster, id.clone(), async { Ok(vec![1]) })
+            .await
+            .unwrap();
+        assert!(!cluster.exists(&id, program).await.unwrap());
+        assert_eq!(cluster.download_raw(&copy, program).await.unwrap(), [1]);
+
+        let unused = async { panic!("downloaded a program that the cluster has") };
+        assert_eq!(
+            copy_program(&cluster, id.clone(), unused).await.unwrap(),
+            copy
+        );
+
+        cluster.upload_raw(&id, program, vec![2]).await.unwrap();
+        let unused = async { panic!("copied a program from the cluster's own network") };
+        assert_eq!(
+            copy_program(&cluster, id.clone(), unused).await.unwrap(),
+            id
+        );
+    }
 
     #[test]
     fn too_large_error_maps_only_an_oversized_program_or_stdin() {
